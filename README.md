@@ -26,13 +26,12 @@ src/
   app/                 routes; pages are server components, interactive parts are "use client" files next to them
     layout.tsx         header nav, main area, right-side command panel placeholder
     contact/           contact form
-  components/ui/       shared UI SDK wrappers (labelled form fields, nav link)
-  data/                mock data and Effect Schema models
-  lib/validate.ts      decodes FormData with an Effect Schema into a value or per-field errors
+  components/ui/       shared UI SDK pieces (nav link)
+  data/                mock data
 ```
 
 ## Conventions
 
-- Forms validate only with Effect Schema (`noValidate` on the form), and errors show inline through UI SDK `Field`.
+- Forms use native constraints (`required`, `type="email"`, `minLength`) on UI SDK controls inside `Field`; `FieldError` with `match` shows the message inline instead of the browser bubble.
 - Use UI SDK parts, never bare `<button>`/`<input>`, so the agent bridge can see them.
 - UI SDK docs for the installed version live in `node_modules/@ui-sdk/react/docs/` (start at `llms.txt`).

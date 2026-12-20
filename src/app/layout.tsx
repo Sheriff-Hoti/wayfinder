@@ -2,6 +2,12 @@ import type { Metadata } from "next"
 import { NavLink } from "@/components/ui/nav-link"
 import { demos } from "@/data/demos"
 import "./globals.css"
+import { Geist, Geist_Mono } from "next/font/google";
+import { cn } from "@/lib/utils";
+
+const geistMonoHeading = Geist_Mono({subsets:['latin'],variable:'--font-heading'});
+
+const geist = Geist({subsets:['latin'],variable:'--font-sans'});
 
 export const metadata: Metadata = {
   title: "Wayfinder",
@@ -10,9 +16,9 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className="h-full antialiased">
+    <html lang="en" className={cn("h-full antialiased", "font-sans", geist.variable, geistMonoHeading.variable)}>
       <body className="flex min-h-full flex-col">
-        <header className="border-b border-(--ui-border) px-6 py-3">
+        <header className="border-b px-6 py-3">
           <nav aria-label="Main" className="flex flex-wrap items-center gap-2">
             <NavLink href="/">Home</NavLink>
             {demos.map((demo) => (
@@ -23,10 +29,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </nav>
         </header>
         <div className="flex flex-1">
-          <main className="flex-1 px-6 py-8">{children}</main>
+          <main className="flex-1 px-6 py-10">
+            <div className="mx-auto w-full max-w-3xl">{children}</div>
+          </main>
           <aside
             aria-label="Command panel"
-            className="hidden w-80 shrink-0 border-l border-(--ui-border) p-4 text-sm text-(--ui-muted-foreground) lg:block"
+            className="hidden w-80 shrink-0 border-l p-4 text-sm text-muted-foreground lg:block"
           >
             The AI command panel will live here.
           </aside>

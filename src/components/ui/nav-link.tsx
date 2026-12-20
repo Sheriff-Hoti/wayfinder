@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { Button } from "@ui-sdk/react/button"
+import { Button } from "@/components/ui/button"
 
 // A Button rendered as a Link, so the agent bridge can see and press navigation.
 export function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
@@ -10,9 +10,8 @@ export function NavLink({ href, children }: { href: string; children: React.Reac
   return (
     <Button
       render={<Link href={href} />}
-      className="no-underline"
+      variant={current ? "secondary" : "ghost"}
       aria-current={current ? "page" : undefined}
-      data-variant={current ? "solid" : undefined}
     >
       {children}
     </Button>

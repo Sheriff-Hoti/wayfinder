@@ -6,7 +6,7 @@ Demo pages built from accessible UI SDK components. A later phase adds an in-bro
 
 - Next.js 16 (App Router, Turbopack, Cache Components), React 19, TypeScript strict
 - Tailwind CSS 4 for layout
-- Vercel UI SDK (`@ui-sdk/react` + `@ui-sdk/core`, pinned beta) for every interactive component, styled with its default `web.css`
+- Vercel UI SDK (`@ui-sdk/react` + `@ui-sdk/core`, pinned beta) for every interactive component, styled with shadcn/ui's UI SDK components (`components.json`, preset `b3yNDdip04`)
 - Effect 4 Schema for form validation and data models
 
 ## Run it
@@ -25,8 +25,8 @@ pnpm test    # node --test on src/**/*.test.ts
 src/
   app/                 routes; pages are server components, interactive parts are "use client" files next to them
     layout.tsx         header nav, main area, right-side command panel placeholder
-    contact/           contact form
-  components/ui/       shared UI SDK pieces (nav link)
+    contact/ signup/ settings/ products/ dashboard/   one folder per demo page
+  components/ui/       shadcn/ui components on UI SDK (add more with `pnpm dlx shadcn@latest add <name>`), plus nav link and password input
   data/                mock data
 ```
 

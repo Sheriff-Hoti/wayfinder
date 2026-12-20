@@ -1,11 +1,12 @@
 import Link from "next/link"
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { demos } from "@/data/demos"
 
 export default function Home() {
   return (
-    <div className="max-w-3xl">
-      <h1 className="text-2xl font-semibold">Wayfinder</h1>
-      <p className="mt-2 text-(--ui-muted-foreground)">
+    <div>
+      <h1 className="font-heading text-2xl font-semibold">Wayfinder</h1>
+      <p className="mt-2 text-muted-foreground">
         A set of demo pages built from accessible UI SDK components. Later, an in-browser model will operate them
         through the agent bridge.
       </p>
@@ -14,10 +15,14 @@ export default function Home() {
           <li key={demo.href}>
             <Link
               href={demo.href}
-              className="block rounded-(--ui-radius) border border-(--ui-border) p-4 hover:bg-(--ui-muted) focus-visible:outline-2 focus-visible:outline-(--ui-ring)"
+              className="block h-full rounded-[min(var(--radius-4xl),24px)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <span className="font-medium">{demo.title}</span>
-              <span className="mt-1 block text-sm text-(--ui-muted-foreground)">{demo.description}</span>
+              <Card className="h-full transition-colors hover:bg-muted">
+                <CardHeader>
+                  <CardTitle>{demo.title}</CardTitle>
+                  <CardDescription>{demo.description}</CardDescription>
+                </CardHeader>
+              </Card>
             </Link>
           </li>
         ))}

@@ -27,6 +27,7 @@
 
 # misc
 *.pem
+.openidea/
 
 # debug
 npm-debug.log*

@@ -1,0 +1,206 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Effect, Fiber, Layer, Redacted, SubscriptionRef } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
+import { Agent, Page } from "./agent.ts"
+import { Connection, type ConnectionState } from "./connection.ts"
+
+type Body = {
+  model: string
+  messages: Array<{ role: string; content: unknown; tool_calls?: unknown }>
+  tools: Array<{ function: { name: string; strict?: boolean } }>
+}
+type Reply = (body: Body) => Response
+
+const stream = (delta: object, finish_reason: string) =>
+  new Response(
+    `data: ${JSON.stringify({ id: "gen-1", object: "chat.completion.chunk", model: "m", created: 1, choices: [{ index: 0, delta, finish_reason }] })}\n\ndata: [DONE]\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  )
+const says = (content: string): Reply => () => stream({ role: "assistant", content }, "stop")
+const calls = (name: string, args: object): Reply => () =>
+  stream(
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name, arguments: JSON.stringify(args) } }],
+    },
+    "tool_calls",
+  )
+
+const pressProducts = { steps: [{ ref: "Products", action: "press" }] }
+
+// Runs the agent against a model that gives these replies in order, repeating the last one.
+const setup = (replies: Array<Reply>, act: Page["Service"]["act"] = async () => ({ ok: true, appeared: [], values: {}, steps: [] })) => {
+  const requests: Array<{ body: Body; authorization: string | undefined }> = []
+  const acted: Array<unknown> = []
+  const http = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request, url) =>
+      Effect.sync(() => {
+        assert.equal(url.href, "https://openrouter.ai/api/v1/chat/completions")
+        const body = request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : {}
+        const reply = replies[Math.min(requests.length, replies.length - 1)]!
+        requests.push({ body, authorization: request.headers.authorization })
+        return HttpClientResponse.fromWeb(request, reply(body))
+      }),
+    ),
+  )
+  const connection = Layer.effect(
+    Connection,
+    Effect.gen(function* () {
+      const state = yield* SubscriptionRef.make<ConnectionState>({ _tag: "Connected", key: Redacted.make("sk-test") })
+      return Connection.of({
+        state,
+        start: () => Effect.die("not used"),
+        finish: () => Effect.die("not used"),
+        disconnect: (problem) => SubscriptionRef.set(state, { _tag: "Disconnected", problem }),
+      })
+    }),
+  )
+  const page = Layer.succeed(Page, {
+    snapshot: () => [{ ref: "c1", component: "button", label: "Products", actions: ["press"] }],
+    query: async () => [],
+    act: (input) => {
+      acted.push(input)
+      return act(input)
+    },
+  })
+  return {
+    requests,
+    acted,
+    layer: Agent.layer.pipe(Layer.provideMerge(Layer.mergeAll(http, connection, page))),
+  }
+}
+
+const log = Effect.gen(function* () {
+  const agent = yield* Agent
+  return (yield* SubscriptionRef.get(agent.state)).log
+})
+
+test("a command operates the page, then reports back", async () => {
+  const { requests, acted, layer } = setup([calls("act", pressProducts), says("I opened Products.")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      yield* agent.run("go to the products page")
+
+      assert.deepEqual(acted, [pressProducts])
+      assert.deepEqual(
+        (yield* log).map((entry) => entry.kind),
+        ["command", "step", "answer"],
+      )
+      assert.equal((yield* log).at(-1)?.text, "I opened Products.")
+      assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
+    }).pipe(Effect.provide(layer)),
+  )
+
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0]?.authorization, "Bearer sk-test")
+  assert.equal(requests[0]?.body.model, "google/gemma-4-31b-it:free")
+  assert.deepEqual(requests[0]?.body.tools.map((tool) => tool.function.name).sort(), ["act", "query", "snapshot"])
+  // ui-sdk's act schema has optional and untyped args, which strict mode forbids.
+  assert.ok(requests[0]?.body.tools.every((tool) => tool.function.strict !== true))
+  assert.deepEqual(
+    requests[1]?.body.messages.map((message) => message.role),
+    ["system", "user", "assistant", "tool"],
+  )
+  assert.deepEqual(JSON.parse(String(requests[1]?.body.messages.at(-1)?.content)), {
+    ok: true,
+    appeared: [],
+    values: {},
+    steps: [],
+  })
+})
+
+const failsWith = (status: number, message: string): Reply => () =>
+  Response.json({ error: { message, code: status } }, { status })
+
+test("a rejected key ends the Connection", async () => {
+  const { layer } = setup([failsWith(401, "User not found.")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("go to the products page")
+      const after = yield* SubscriptionRef.get((yield* Connection).state)
+      assert.ok(after._tag === "Disconnected" && after.problem)
+      assert.equal((yield* log).at(-1)?.kind, "problem")
+    }).pipe(Effect.provide(layer)),
+  )
+})
+
+test("any other failure is explained and keeps the Connection", async () => {
+  const { layer } = setup([failsWith(429, "Rate limit exceeded: free-models-per-day")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      yield* agent.run("go to the products page")
+      const last = (yield* log).at(-1)
+      assert.equal(last?.kind, "problem")
+      assert.match(last?.text ?? "", /free-models-per-day/)
+      assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
+      assert.equal((yield* SubscriptionRef.get((yield* Connection).state))._tag, "Connected")
+    }).pipe(Effect.provide(layer)),
+  )
+})
+
+test("a reply that breaks off is a problem, not an answer", async () => {
+  const { layer } = setup([() => stream({ content: "" }, "error")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("go to the products page")
+      assert.deepEqual((yield* log).map((entry) => entry.kind), ["command", "problem"])
+    }).pipe(Effect.provide(layer)),
+  )
+})
+
+test("a command stops after 8 model requests", async () => {
+  const { requests, layer } = setup([calls("snapshot", {})])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("go to the products page")
+      assert.equal((yield* log).at(-1)?.kind, "problem")
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.equal(requests.length, 8)
+})
+
+test("a step the page refuses is shown as failed", async () => {
+  const { layer } = setup([calls("act", pressProducts), says("I couldn't.")], async () => ({
+    ok: false,
+    appeared: [],
+    values: {},
+    steps: [],
+    error: { step: 0, message: "Needs a person" },
+  }))
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("go to the products page")
+      const step = (yield* log).find((entry) => entry.kind === "step")
+      assert.match(step?.text ?? "", /Products/)
+      assert.match(step?.text ?? "", /Needs a person/)
+    }).pipe(Effect.provide(layer)),
+  )
+})
+
+test("a stopped command leaves nothing behind that breaks the next one", async () => {
+  const { requests, acted, layer } = setup(
+    [calls("act", pressProducts), says("Done.")],
+    () => new Promise<never>(() => {}),
+  )
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      const fiber = yield* Effect.forkChild(agent.run("go to the products page"))
+      while (acted.length === 0) yield* Effect.sleep("5 millis")
+      yield* Fiber.interrupt(fiber)
+      assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
+
+      yield* agent.run("never mind, say hello")
+      assert.equal((yield* log).at(-1)?.text, "Done.")
+      assert.deepEqual(
+        requests.at(-1)?.body.messages.map((message) => message.role),
+        ["system", "user"],
+      )
+    }).pipe(Effect.provide(layer)),
+  )
+})

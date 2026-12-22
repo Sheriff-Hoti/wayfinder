@@ -1,13 +1,15 @@
 # Wayfinder
 
-Demo pages built from accessible UI SDK components. A later phase adds an in-browser LLM that operates these pages through UI SDK's agent bridge (`@ui-sdk/react/agent`), so every control has a stable, human-readable label.
+Demo pages built from accessible UI SDK components. The command panel (wide screens only) lets an AI agent operate them through UI SDK's agent bridge (`@ui-sdk/react/agent`), so every control has a stable, human-readable label.
+
+There is no server or API key to set up: each person connects their own OpenRouter account, and the browser calls a free model directly. The key stays in page memory, so a reload disconnects ([why](docs/adr/0001-browser-talks-directly-to-openrouter.md)).
 
 ## Stack
 
 - Next.js 16 (App Router, Turbopack, Cache Components), React 19, TypeScript strict
 - Tailwind CSS 4 for layout
 - Vercel UI SDK (`@ui-sdk/react` + `@ui-sdk/core`, pinned beta) for every interactive component, styled with shadcn/ui's UI SDK components (`components.json`, preset `b3yNDdip04`)
-- Effect 4 Schema for form validation and data models
+- Effect 4 for the OpenRouter login and the agent loop, with `@effect/ai-openai-compat` as the model client
 
 ## Run it
 
@@ -24,8 +26,10 @@ pnpm test    # node --test on src/**/*.test.ts
 ```
 src/
   app/                 routes; pages are server components, interactive parts are "use client" files next to them
-    layout.tsx         header nav, main area, right-side command panel placeholder
+    layout.tsx         header nav, main area, right-side command panel
+    connect/           where OpenRouter sends people back to after they approve
     contact/ signup/ settings/ products/ dashboard/   one folder per demo page
+  ai/                  Effect services: `Connection` (OpenRouter login and key) and `Agent` (runs a command); `browser.ts` is what React uses
   components/ui/       shadcn/ui components on UI SDK (add more with `pnpm dlx shadcn@latest add <name>`), plus nav link and password input
   data/                mock data
 ```

@@ -1,11 +1,13 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat"
 import { agentTools, type createAgent } from "@ui-sdk/core/agent"
-import { Context, Effect, Layer, Option, type Redacted, Schema, SubscriptionRef } from "effect"
+import { Context, Effect, Layer, Option, type Redacted, Schedule, Schema, SubscriptionRef } from "effect"
 import { type AiError, Chat, Tool, Toolkit } from "effect/ai"
-import { HttpClient } from "effect/http"
+import { HttpClient, HttpClientError } from "effect/http"
 import { Connection, openRouterApi } from "./connection.ts"
 
-const model = "google/gemma-4-31b-it:free"
+// Free models are often busy, so OpenRouter tries these in order. Each has a different provider.
+const model = "z-ai/glm-5.3:free"
+const fallbacks = ["nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"]
 // One command may use at most this many of the person's free daily requests.
 const maxRequests = 8
 
@@ -18,6 +20,7 @@ export type LogEntry = {
   readonly id: number
   readonly kind: "command" | "step" | "answer" | "problem"
   readonly text: string
+  readonly models?: string
 }
 export type AgentState = { readonly running: boolean; readonly log: ReadonlyArray<LogEntry> }
 
@@ -56,6 +59,16 @@ const describeAct = (
   return `${steps}. Failed: ${typeof result.error === "string" ? result.error : result.error.message}`
 }
 
+// OpenRouter sends a reset time only when the person's own limit is used up. Waiting a moment can't help then.
+const canRetry = (error: HttpClientError.HttpClientError) =>
+  HttpClient.isTransientError(error) && error.response?.headers["x-ratelimit-reset"] === undefined
+
+const retryTwice = (client: HttpClient.HttpClient) =>
+  client.pipe(
+    HttpClient.filterStatusOk,
+    HttpClient.retry({ while: canRetry, schedule: Schedule.exponential("1 second"), times: 2 }),
+  )
+
 const decodeErrorBody = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -85,8 +98,11 @@ export class Agent extends Context.Service<
       const chat = yield* Chat.fromPrompt([{ role: "system", content: system }])
       const state = yield* SubscriptionRef.make<AgentState>({ running: false, log: [] })
 
-      const add = (kind: LogEntry["kind"], text: string) =>
-        SubscriptionRef.update(state, (current) => ({ ...current, log: [...current.log, { id: current.log.length, kind, text }] }))
+      const add = (kind: LogEntry["kind"], text: string, models?: string) =>
+        SubscriptionRef.update(state, (current) => ({
+          ...current,
+          log: [...current.log, { id: current.log.length, kind, text, models }],
+        }))
 
       // A call the page can't take goes back to the model as an error it can correct.
       const attempt = <A>(call: (signal: AbortSignal) => Promise<A>) =>
@@ -108,16 +124,18 @@ export class Agent extends Context.Service<
       })
 
       const operate = Effect.fnUntraced(function* (command: string, key: Redacted.Redacted<string>) {
-        const languageModel = OpenAiLanguageModel.layer({ model, config: { strictJsonSchema: false } }).pipe(
-          Layer.provide(OpenAiClient.layer({ apiKey: key, apiUrl: openRouterApi })),
+        const languageModel = OpenAiLanguageModel.layer({ model, config: { strictJsonSchema: false, models: fallbacks } }).pipe(
+          Layer.provide(OpenAiClient.layer({ apiKey: key, apiUrl: openRouterApi, transformClient: retryTwice })),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         )
         yield* Effect.gen(function* () {
           let prompt: string | [] = command
+          const used = new Set<string>()
           for (let request = 0; request < maxRequests; request++) {
             const reply = yield* chat.generateText({ prompt, toolkit })
+            for (const part of reply.content) if (part.type === "response-metadata" && part.modelId) used.add(part.modelId)
             const text = reply.text.trim()
-            if (text) yield* add("answer", text)
+            if (text) yield* add("answer", text, [...used].join(", then "))
             if (reply.toolCalls.length === 0) {
               if (!text || reply.finishReason !== "stop") yield* add("problem", "The model's reply broke off. Try again.")
               return
@@ -140,13 +158,14 @@ export class Agent extends Context.Service<
           return yield* add("problem", `The model made a mistake. ${reason.message}`)
         }
         const body = "http" in reason ? decodeErrorBody(reason.http?.body) : Option.none()
-        yield* add(
-          "problem",
-          Option.match(body, {
-            onNone: () => `The model couldn't be reached. ${reason.message}`,
-            onSome: ({ error }) => `OpenRouter: ${error.metadata?.raw ?? error.message}`,
-          }),
-        )
+        const detail = Option.match(body, {
+          onNone: () => reason.message,
+          onSome: ({ error }) => `OpenRouter: ${error.metadata?.raw ?? error.message}`,
+        })
+        if (reason._tag === "RateLimitError" && !reason.http?.response?.headers["x-ratelimit-reset"]) {
+          return yield* add("problem", `All the free models are busy right now. Try again in a minute. ${detail}`)
+        }
+        yield* add("problem", Option.isSome(body) ? detail : `The model couldn't be reached. ${detail}`)
       })
 
       const run = Effect.fn("Agent.run")(function* (command: string) {

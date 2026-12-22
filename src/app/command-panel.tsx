@@ -91,6 +91,7 @@ function Commands() {
           >
             <span className="sr-only">{speaker[entry.kind]}</span>
             {entry.text}
+            {entry.models && <span className="block text-xs text-muted-foreground">{entry.models}</span>}
           </li>
         ))}
       </ol>

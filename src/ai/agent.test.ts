@@ -2,19 +2,21 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect, Fiber, Layer, Redacted, SubscriptionRef } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { Agent, Page } from "./agent.ts"
 import { Connection, type ConnectionState } from "./connection.ts"
 
 type Body = {
   model: string
+  models: Array<string>
   messages: Array<{ role: string; content: unknown; tool_calls?: unknown }>
   tools: Array<{ function: { name: string; strict?: boolean } }>
 }
 type Reply = (body: Body) => Response
 
-const completion = (message: object, finish_reason: string) =>
-  Response.json({ id: "gen-1", object: "chat.completion", model: "m", created: 1, choices: [{ index: 0, message, finish_reason }] })
-const says = (content: string): Reply => () => completion({ role: "assistant", content }, "stop")
+const completion = (message: object, finish_reason: string, model = "m") =>
+  Response.json({ id: "gen-1", object: "chat.completion", model, created: 1, choices: [{ index: 0, message, finish_reason }] })
+const says = (content: string, model?: string): Reply => () => completion({ role: "assistant", content }, "stop", model)
 const calls = (name: string, args: object | string, content: string | null = null): Reply => () =>
   completion(
     {
@@ -100,7 +102,8 @@ test("a command operates the page, then reports back", async () => {
 
   assert.equal(requests.length, 2)
   assert.equal(requests[0]?.authorization, "Bearer sk-test")
-  assert.equal(requests[0]?.body.model, "google/gemma-4-31b-it:free")
+  assert.equal(requests[0]?.body.model, "z-ai/glm-5.3:free")
+  assert.deepEqual(requests[0]?.body.models, ["nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"])
   assert.deepEqual(requests[0]?.body.tools.map((tool) => tool.function.name).sort(), ["act", "query", "snapshot"])
   // ui-sdk's act schema has optional and untyped args, which strict mode forbids.
   assert.ok(requests[0]?.body.tools.every((tool) => tool.function.strict !== true))
@@ -116,8 +119,27 @@ test("a command operates the page, then reports back", async () => {
   })
 })
 
-const failsWith = (status: number, message: string): Reply => () =>
-  Response.json({ error: { message, code: status } }, { status })
+const failsWith = (status: number, message: string, options: { raw?: string; headers?: HeadersInit } = {}): Reply => () =>
+  Response.json(
+    { error: { message, code: status, metadata: options.raw ? { raw: options.raw } : undefined } },
+    { status, headers: options.headers },
+  )
+const providerBusy = failsWith(429, "Provider returned error", { raw: "m is temporarily rate-limited upstream." })
+// OpenRouter sends the reset time only when the person's own limit is used up.
+const dailyLimit = failsWith(429, "Rate limit exceeded: free-models-per-day", {
+  headers: { "x-ratelimit-reset": "1800000000000" },
+})
+
+// Runs a command without really waiting between retries.
+const runSkippingWaits = (command: string) =>
+  Effect.gen(function* () {
+    const agent = yield* Agent
+    const fiber = yield* Effect.forkChild(agent.run(command))
+    while (fiber.pollUnsafe() === undefined) {
+      yield* TestClock.adjust("1 second")
+      yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
+    }
+  }).pipe(Effect.provide(TestClock.layer()))
 
 test("a rejected key ends the Connection", async () => {
   const { layer } = setup([failsWith(401, "User not found.")])
@@ -132,7 +154,7 @@ test("a rejected key ends the Connection", async () => {
 })
 
 test("any other failure is explained and keeps the Connection", async () => {
-  const { layer } = setup([failsWith(429, "Rate limit exceeded: free-models-per-day")])
+  const { requests, layer } = setup([dailyLimit])
   await Effect.runPromise(
     Effect.gen(function* () {
       const agent = yield* Agent
@@ -144,6 +166,31 @@ test("any other failure is explained and keeps the Connection", async () => {
       assert.equal((yield* SubscriptionRef.get((yield* Connection).state))._tag, "Connected")
     }).pipe(Effect.provide(layer)),
   )
+  assert.equal(requests.length, 1, "retrying can't help before the limit resets")
+})
+
+test("a busy model is tried again before giving up", { timeout: 5000 }, async () => {
+  const { requests, layer } = setup([providerBusy, providerBusy, says("Done.")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* runSkippingWaits("go to the products page")
+      assert.deepEqual((yield* log).map((entry) => entry.text), ["go to the products page", "Done."])
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.equal(requests.length, 3)
+})
+
+test("a model that stays busy is explained after two retries", { timeout: 5000 }, async () => {
+  const { requests, layer } = setup([providerBusy])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* runSkippingWaits("go to the products page")
+      const problem = (yield* log).at(-1)?.text ?? ""
+      assert.match(problem, /busy/)
+      assert.match(problem, /m is temporarily rate-limited upstream/, "says which model and why")
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.equal(requests.length, 3)
 })
 
 test("a reply that breaks off is a problem, not an answer", async () => {
@@ -209,7 +256,7 @@ test("a stopped command leaves nothing behind that breaks the next one", { timeo
 })
 
 test("a failure keeps the steps already done, so the person can say continue", async () => {
-  const { requests, layer } = setup([calls("act", pressProducts), failsWith(503, "Busy"), says("Done.")])
+  const { requests, layer } = setup([calls("act", pressProducts), failsWith(400, "Bad request"), says("Done.")])
   await Effect.runPromise(
     Effect.gen(function* () {
       const agent = yield* Agent
@@ -252,4 +299,14 @@ test("only one command runs at a time", async () => {
     }).pipe(Effect.provide(layer)),
   )
   assert.equal(requests.length, 1)
+})
+
+test("an answer names every model that worked on the command", async () => {
+  const { layer } = setup([calls("act", pressProducts), says("Done.", "backup")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("go to the products page")
+      assert.equal((yield* log).at(-1)?.models, "m, then backup")
+    }).pipe(Effect.provide(layer)),
+  )
 })

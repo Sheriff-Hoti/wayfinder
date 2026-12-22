@@ -45,7 +45,6 @@ const agentChanges = Stream.unwrap(
 export const useConnection = () => useLatest<ConnectionState>(connectionChanges, { _tag: "Disconnected" })
 export const useAgent = () => useLatest<AgentState>(agentChanges, { running: false, log: [] })
 
-/** Resolves to the OpenRouter page to send the person to. */
 export const startConnecting = (returnTo: string) =>
   runtime.runPromise(
     Effect.gen(function* () {
@@ -53,7 +52,6 @@ export const startConnecting = (returnTo: string) =>
     }),
   )
 
-/** Resolves to the page to go back to, or nothing when this login is already being finished. */
 export const finishConnecting = (params: URLSearchParams) =>
   runtime.runPromise(
     Effect.gen(function* () {
@@ -68,7 +66,7 @@ export const disconnect = () =>
     }),
   )
 
-/** Carries out a command and returns a function that stops it. */
+// Returns a function that stops the command.
 export const runCommand = (command: string) => {
   const fiber = runtime.runFork(
     Effect.gen(function* () {

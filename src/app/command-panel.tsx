@@ -5,7 +5,7 @@ import { useRef } from "react"
 import type { LogEntry } from "@/ai/agent"
 import { disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
 import { Button } from "@/components/ui/button"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 
@@ -31,7 +31,8 @@ function Connect({ connecting, problem }: { connecting: boolean; problem?: strin
   const pathname = usePathname()
 
   async function connect() {
-    window.location.assign(await startConnecting(pathname))
+    const url = await startConnecting(pathname)
+    if (url) window.location.assign(url)
   }
 
   return (
@@ -78,9 +79,9 @@ function Commands() {
   return (
     <>
       <ol role="log" aria-label="Commands" className="flex flex-col gap-2 empty:hidden">
-        {log.map((entry, index) => (
+        {log.map((entry) => (
           <li
-            key={index}
+            key={entry.id}
             className={cn(
               "wrap-anywhere",
               entry.kind === "command" && "rounded-2xl bg-muted px-3 py-2",
@@ -97,6 +98,7 @@ function Commands() {
         <Field name="command">
           <FieldLabel>Command</FieldLabel>
           <Input placeholder="Go to the products page" autoComplete="off" required />
+          <FieldError match="valueMissing">Type a command.</FieldError>
         </Field>
         <div className="flex gap-2">
           <Button type="submit" disabled={running}>

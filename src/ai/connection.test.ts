@@ -31,28 +31,28 @@ const fakeOpenRouter = () => {
 const run = <A, E>(
   openRouter: ReturnType<typeof fakeOpenRouter>,
   program: Effect.Effect<A, E, Connection>,
-) =>
-  Effect.runPromise(
-    program.pipe(
-      Effect.provide(Connection.layer.pipe(Layer.provide([openRouter.layer, KeyValueStore.layerMemory]))),
-    ),
-  )
+  storage = KeyValueStore.layerMemory,
+) => Effect.runPromise(program.pipe(Effect.provide(Connection.layer.pipe(Layer.provide([openRouter.layer, storage])))))
+
+const startLogin = Effect.fnUntraced(function* (openRouter: ReturnType<typeof fakeOpenRouter>) {
+  const connection = yield* Connection
+  const url = new URL((yield* connection.start({ origin: "https://wayfinder.test", returnTo: "/products" })) ?? "")
+  openRouter.login.challenge = url.searchParams.get("code_challenge") ?? ""
+  return { connection, url, state: url.searchParams.get("state") ?? "" }
+})
 
 test("a person who approves the login is connected and sent back to the page they left", async () => {
   const openRouter = fakeOpenRouter()
   await run(
     openRouter,
     Effect.gen(function* () {
-      const connection = yield* Connection
-      const url = new URL(yield* connection.start({ origin: "https://wayfinder.test", returnTo: "/products" }))
+      const { connection, url, state } = yield* startLogin(openRouter)
       assert.equal(url.origin + url.pathname, "https://openrouter.ai/auth")
       assert.equal(url.searchParams.get("callback_url"), "https://wayfinder.test/connect")
       assert.equal(url.searchParams.get("code_challenge_method"), "S256")
       assert.equal(url.searchParams.get("limit"), "1")
       assert.equal(url.searchParams.get("expiration"), "1-day")
-      openRouter.login.challenge = url.searchParams.get("code_challenge") ?? ""
 
-      const state = url.searchParams.get("state") ?? ""
       assert.equal(yield* connection.finish(new URLSearchParams({ code: "good-code", state })), "/products")
 
       const after = yield* SubscriptionRef.get(connection.state)
@@ -60,14 +60,6 @@ test("a person who approves the login is connected and sent back to the page the
     }),
   )
 })
-
-const startLogin = (openRouter: ReturnType<typeof fakeOpenRouter>) =>
-  Effect.gen(function* () {
-    const connection = yield* Connection
-    const url = new URL(yield* connection.start({ origin: "https://wayfinder.test", returnTo: "/products" }))
-    openRouter.login.challenge = url.searchParams.get("code_challenge") ?? ""
-    return { connection, state: url.searchParams.get("state") ?? "" }
-  })
 
 for (const [name, params] of [
   ["a login the person declined", () => ({})],
@@ -79,7 +71,9 @@ for (const [name, params] of [
       openRouter,
       Effect.gen(function* () {
         const { connection } = yield* startLogin(openRouter)
-        assert.equal(yield* connection.finish(new URLSearchParams(params())), "/products")
+        const finish = connection.finish(new URLSearchParams(params()))
+        assert.equal(yield* finish, "/products")
+        assert.equal(yield* finish, undefined, "React's second run must not send them elsewhere")
         const after = yield* SubscriptionRef.get(connection.state)
         assert.ok(after._tag === "Disconnected" && after.problem)
         assert.equal(openRouter.login.exchanges, 0)
@@ -126,5 +120,26 @@ test("disconnecting forgets the key", async () => {
       yield* connection.disconnect()
       assert.deepEqual(yield* SubscriptionRef.get(connection.state), { _tag: "Disconnected" })
     }),
+  )
+})
+
+test("a browser that blocks storage gets an explanation instead of hanging", async () => {
+  const blocked = KeyValueStore.layerStorage(() => {
+    const refuse = () => {
+      throw new Error("The operation is insecure.")
+    }
+    return { length: 0, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse, clear: refuse }
+  })
+  await run(
+    fakeOpenRouter(),
+    Effect.gen(function* () {
+      const connection = yield* Connection
+      const problem = Effect.map(SubscriptionRef.get(connection.state), (now) => now._tag === "Disconnected" && now.problem)
+      assert.equal(yield* connection.start({ origin: "https://wayfinder.test", returnTo: "/products" }), undefined)
+      assert.ok(yield* problem)
+      assert.equal(yield* connection.finish(new URLSearchParams({ code: "good-code", state: "any" })), "/")
+      assert.ok(yield* problem)
+    }),
+    blocked,
   )
 })

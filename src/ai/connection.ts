@@ -18,14 +18,14 @@ export class Connection extends Context.Service<
   Connection,
   {
     readonly state: SubscriptionRef.SubscriptionRef<ConnectionState>
-    /** Prepares a login and returns the OpenRouter page to send the person to. */
-    start(options: { readonly origin: string; readonly returnTo: string }): Effect.Effect<string>
-    /** Finishes a login from the callback's query. Returns the page to go back to. */
+    // Returns the OpenRouter page to send the person to, or nothing if the browser can't start a login.
+    start(options: { readonly origin: string; readonly returnTo: string }): Effect.Effect<string | undefined>
+    // Returns the page to go back to, or nothing when this visit's login was already finished.
     finish(params: URLSearchParams): Effect.Effect<string | undefined>
-    /** Forgets the key. It keeps working on OpenRouter until it expires or the person deletes it there. */
+    // The key keeps working on OpenRouter until it expires or the person deletes it there.
     disconnect(problem?: string): Effect.Effect<void>
   }
->()("wayfinder/Connection") {
+>()("wayfinder/ai/Connection") {
   static readonly layer = Layer.effect(
     Connection,
     Effect.gen(function* () {
@@ -36,6 +36,9 @@ export class Connection extends Context.Service<
       const state = yield* SubscriptionRef.make<ConnectionState>({ _tag: "Disconnected" })
 
       const randomText = Effect.map(random.randomBytes(32), Base64Url.encode)
+
+      const disconnect = (problem?: string) =>
+        SubscriptionRef.set(state, problem ? { _tag: "Disconnected", problem } : { _tag: "Disconnected" })
 
       const start = Effect.fn("Connection.start")(function* (options: { origin: string; returnTo: string }) {
         const login = { verifier: yield* randomText, state: yield* randomText, returnTo: options.returnTo }
@@ -50,7 +53,7 @@ export class Connection extends Context.Service<
           limit: "1",
           expiration: "1-day",
         })}`
-      }, Effect.orDie)
+      }, Effect.catchCause(() => Effect.as(disconnect("Your browser blocked the connection. Check its privacy settings."), undefined)))
 
       const exchange = (code: string, verifier: string) =>
         HttpClientRequest.post(`${openRouterApi}/auth/keys`).pipe(
@@ -59,15 +62,13 @@ export class Connection extends Context.Service<
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ key: Schema.String }))),
         )
 
-      const disconnect = (problem?: string) =>
-        SubscriptionRef.set(state, problem ? { _tag: "Disconnected", problem } : { _tag: "Disconnected" })
-
+      let finished = false
       const finish = Effect.fn("Connection.finish")(function* (params: URLSearchParams) {
         // React runs effects twice in development, and a login code only works once.
-        const first = yield* SubscriptionRef.modify(state, (current) =>
-          current._tag === "Disconnected" ? [true, { _tag: "Connecting" } as const] : [false, current],
-        )
-        if (!first) return undefined
+        // Every login loads the page afresh, so one finish per visit is enough.
+        if (finished) return undefined
+        finished = true
+        yield* SubscriptionRef.set(state, { _tag: "Connecting" })
 
         const login = Option.getOrUndefined(yield* pending.get(pendingKey))
         yield* pending.remove(pendingKey)
@@ -80,12 +81,12 @@ export class Connection extends Context.Service<
         yield* exchange(code, login.verifier).pipe(
           Effect.timeout("30 seconds"),
           Effect.matchEffect({
-            onFailure: () => disconnect("OpenRouter didn't accept the login. Try connecting again."),
+            onFailure: () => disconnect("OpenRouter didn't approve the connection. Try again."),
             onSuccess: ({ key }) => SubscriptionRef.set(state, { _tag: "Connected", key: Redacted.make(key) }),
           }),
         )
         return login.returnTo
-      }, Effect.orDie)
+      }, Effect.catchCause(() => Effect.as(disconnect("OpenRouter wasn't connected. You can try again."), "/")))
 
       return Connection.of({ state, start, finish, disconnect })
     }),

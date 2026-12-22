@@ -1,6 +1,6 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat"
 import { agentTools, type createAgent } from "@ui-sdk/core/agent"
-import { Context, Effect, Exit, Layer, Option, type Redacted, Ref, Schema, Stream, SubscriptionRef } from "effect"
+import { Context, Effect, Layer, Option, type Redacted, Schema, SubscriptionRef } from "effect"
 import { type AiError, Chat, Tool, Toolkit } from "effect/ai"
 import { HttpClient } from "effect/http"
 import { Connection, openRouterApi } from "./connection.ts"
@@ -15,16 +15,17 @@ Do only what the person asked. When you are done, say what you did in one short 
 If something needs the person, or can't be done, say so plainly.`
 
 export type LogEntry = {
+  readonly id: number
   readonly kind: "command" | "step" | "answer" | "problem"
   readonly text: string
 }
 export type AgentState = { readonly running: boolean; readonly log: ReadonlyArray<LogEntry> }
 
-/** ui-sdk's bridge to the components on the page. */
+// ui-sdk's bridge to the components on the page.
 export class Page extends Context.Service<
   Page,
   Pick<ReturnType<typeof createAgent>, "snapshot" | "query" | "act">
->()("wayfinder/Page") {}
+>()("wayfinder/ai/Page") {}
 
 const toolkit = Toolkit.make(
   ...agentTools.map(({ name, description, inputSchema }) =>
@@ -42,15 +43,17 @@ const ActInput = Schema.Struct({
   ),
 })
 
-const describeAct = (input: unknown, result: object) => {
+const describeAct = (
+  input: unknown,
+  result: { readonly error?: string | { readonly message: string } | undefined },
+) => {
   const steps = Option.match(Schema.decodeUnknownOption(ActInput)(input), {
     onNone: () => "Tried a step the page doesn't understand",
     onSome: ({ steps }) =>
       steps.map(({ ref, action, args }) => [action, ref, ...(args ?? []).map((arg) => JSON.stringify(arg))].join(" ")).join(", "),
   })
-  const error = "error" in result ? result.error : undefined
-  if (!error) return steps
-  return `${steps}. Failed: ${typeof error === "object" && "message" in error ? error.message : error}`
+  if (!result.error) return steps
+  return `${steps}. Failed: ${typeof result.error === "string" ? result.error : result.error.message}`
 }
 
 const decodeErrorBody = Schema.decodeUnknownOption(
@@ -69,10 +72,10 @@ export class Agent extends Context.Service<
   Agent,
   {
     readonly state: SubscriptionRef.SubscriptionRef<AgentState>
-    /** Carries out one command. Interrupt it to stop. */
+    // Interrupt it to stop the command.
     run(command: string): Effect.Effect<void>
   }
->()("wayfinder/Agent") {
+>()("wayfinder/ai/Agent") {
   static readonly layer = Layer.effect(
     Agent,
     Effect.gen(function* () {
@@ -83,7 +86,7 @@ export class Agent extends Context.Service<
       const state = yield* SubscriptionRef.make<AgentState>({ running: false, log: [] })
 
       const add = (kind: LogEntry["kind"], text: string) =>
-        SubscriptionRef.update(state, (current) => ({ ...current, log: [...current.log, { kind, text }] }))
+        SubscriptionRef.update(state, (current) => ({ ...current, log: [...current.log, { id: current.log.length, kind, text }] }))
 
       // A call the page can't take goes back to the model as an error it can correct.
       const attempt = <A>(call: (signal: AbortSignal) => Promise<A>) =>
@@ -92,7 +95,7 @@ export class Agent extends Context.Service<
         )
 
       const tools = toolkit.toLayer({
-        snapshot: () => Effect.as(add("step", "Looked at the page"), page.snapshot()),
+        snapshot: () => Effect.andThen(add("step", "Looked at the page"), attempt(async () => page.snapshot())),
         query: (input: unknown) =>
           Effect.andThen(
             add("step", "Searched the page"),
@@ -109,20 +112,21 @@ export class Agent extends Context.Service<
           Layer.provide(OpenAiClient.layer({ apiKey: key, apiUrl: openRouterApi })),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         )
-        let answer = ""
-        let finish: string | undefined
-        yield* chat.streamText({ prompt: command, toolkit, maxSteps: maxRequests }).pipe(
-          Stream.runForEach((part) =>
-            Effect.sync(() => {
-              if (part.type === "text-delta") answer += part.delta
-              if (part.type === "finish") finish = part.reason
-            }),
-          ),
-          Effect.provide([languageModel, tools]),
-        )
-        if (answer.trim()) yield* add("answer", answer.trim())
-        if (finish === "tool-calls") yield* add("problem", `Stopped after ${maxRequests} requests to the model.`)
-        else if (finish !== "stop" || !answer.trim()) yield* add("problem", "The model's reply broke off. Try again.")
+        yield* Effect.gen(function* () {
+          let prompt: string | [] = command
+          for (let request = 0; request < maxRequests; request++) {
+            const reply = yield* chat.generateText({ prompt, toolkit })
+            const text = reply.text.trim()
+            if (text) yield* add("answer", text)
+            if (reply.toolCalls.length === 0) {
+              if (!text || reply.finishReason !== "stop") yield* add("problem", "The model's reply broke off. Try again.")
+              return
+            }
+            // The chat already holds the command and the tool results.
+            prompt = []
+          }
+          yield* add("problem", `Stopped after ${maxRequests} requests to the model.`)
+        }).pipe(Effect.provide([languageModel, tools]))
       })
 
       const explain = Effect.fnUntraced(function* (error: AiError.AiError) {
@@ -131,6 +135,9 @@ export class Agent extends Context.Service<
           const problem = "OpenRouter no longer accepts this connection. Connect again."
           yield* connection.disconnect(problem)
           return yield* add("problem", problem)
+        }
+        if (reason._tag === "ToolNotFoundError" || reason._tag === "ToolParameterValidationError") {
+          return yield* add("problem", `The model made a mistake. ${reason.message}`)
         }
         const body = "http" in reason ? decodeErrorBody(reason.http?.body) : Option.none()
         yield* add(
@@ -145,19 +152,14 @@ export class Agent extends Context.Service<
       const run = Effect.fn("Agent.run")(function* (command: string) {
         const connected = yield* SubscriptionRef.get(connection.state)
         if (connected._tag !== "Connected") return
+        const free = yield* SubscriptionRef.modify(state, (current) => [!current.running, { ...current, running: true }])
+        if (!free) return
         yield* add("command", command)
-        const before = yield* Ref.get(chat.history)
-        yield* SubscriptionRef.update(state, (current) => ({ ...current, running: true }))
         yield* operate(command, connected.key).pipe(
-          Effect.onExit((exit) =>
-            Effect.gen(function* () {
-              // A half-finished exchange has tool calls without results, which the next request would be rejected for.
-              if (Exit.isFailure(exit)) yield* Ref.set(chat.history, before)
-              if (Exit.hasInterrupts(exit)) yield* add("problem", "Stopped.")
-              yield* SubscriptionRef.update(state, (current) => ({ ...current, running: false }))
-            }),
-          ),
           Effect.catch(explain),
+          Effect.catchDefect((defect) => add("problem", `Something went wrong. ${defect}`)),
+          Effect.onInterrupt(() => add("problem", "Stopped.")),
+          Effect.ensuring(SubscriptionRef.update(state, (current) => ({ ...current, running: false }))),
         )
       })
 

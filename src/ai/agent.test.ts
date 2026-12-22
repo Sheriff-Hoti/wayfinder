@@ -12,18 +12,21 @@ type Body = {
 }
 type Reply = (body: Body) => Response
 
-const stream = (delta: object, finish_reason: string) =>
-  new Response(
-    `data: ${JSON.stringify({ id: "gen-1", object: "chat.completion.chunk", model: "m", created: 1, choices: [{ index: 0, delta, finish_reason }] })}\n\ndata: [DONE]\n\n`,
-    { headers: { "content-type": "text/event-stream" } },
-  )
-const says = (content: string): Reply => () => stream({ role: "assistant", content }, "stop")
-const calls = (name: string, args: object): Reply => () =>
-  stream(
+const completion = (message: object, finish_reason: string) =>
+  Response.json({ id: "gen-1", object: "chat.completion", model: "m", created: 1, choices: [{ index: 0, message, finish_reason }] })
+const says = (content: string): Reply => () => completion({ role: "assistant", content }, "stop")
+const calls = (name: string, args: object | string, content: string | null = null): Reply => () =>
+  completion(
     {
       role: "assistant",
-      content: null,
-      tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name, arguments: JSON.stringify(args) } }],
+      content,
+      tool_calls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name, arguments: typeof args === "string" ? args : JSON.stringify(args) },
+        },
+      ],
     },
     "tool_calls",
   )
@@ -79,7 +82,7 @@ const log = Effect.gen(function* () {
 })
 
 test("a command operates the page, then reports back", async () => {
-  const { requests, acted, layer } = setup([calls("act", pressProducts), says("I opened Products.")])
+  const { requests, acted, layer } = setup([calls("act", pressProducts, "On it."), says("I opened Products.")])
   await Effect.runPromise(
     Effect.gen(function* () {
       const agent = yield* Agent
@@ -88,7 +91,7 @@ test("a command operates the page, then reports back", async () => {
       assert.deepEqual(acted, [pressProducts])
       assert.deepEqual(
         (yield* log).map((entry) => entry.kind),
-        ["command", "step", "answer"],
+        ["command", "step", "answer", "answer"],
       )
       assert.equal((yield* log).at(-1)?.text, "I opened Products.")
       assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
@@ -144,11 +147,11 @@ test("any other failure is explained and keeps the Connection", async () => {
 })
 
 test("a reply that breaks off is a problem, not an answer", async () => {
-  const { layer } = setup([() => stream({ content: "" }, "error")])
+  const { layer } = setup([() => completion({ role: "assistant", content: "I was about" }, "error")])
   await Effect.runPromise(
     Effect.gen(function* () {
       yield* (yield* Agent).run("go to the products page")
-      assert.deepEqual((yield* log).map((entry) => entry.kind), ["command", "problem"])
+      assert.deepEqual((yield* log).map((entry) => entry.kind), ["command", "answer", "problem"])
     }).pipe(Effect.provide(layer)),
   )
 })
@@ -182,7 +185,7 @@ test("a step the page refuses is shown as failed", async () => {
   )
 })
 
-test("a stopped command leaves nothing behind that breaks the next one", async () => {
+test("a stopped command leaves nothing behind that breaks the next one", { timeout: 5000 }, async () => {
   const { requests, acted, layer } = setup(
     [calls("act", pressProducts), says("Done.")],
     () => new Promise<never>(() => {}),
@@ -203,4 +206,50 @@ test("a stopped command leaves nothing behind that breaks the next one", async (
       )
     }).pipe(Effect.provide(layer)),
   )
+})
+
+test("a failure keeps the steps already done, so the person can say continue", async () => {
+  const { requests, layer } = setup([calls("act", pressProducts), failsWith(503, "Busy"), says("Done.")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      yield* agent.run("go to the products page")
+      yield* agent.run("continue")
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.deepEqual(
+    requests.at(-1)?.body.messages.map((message) => message.role),
+    ["system", "user", "assistant", "tool", "user"],
+  )
+})
+
+for (const [name, reply] of [
+  ["an invented tool", calls("navigate", { to: "/products" })],
+  ["garbled arguments", calls("act", '{"steps": [')],
+] as const) {
+  test(`${name} is explained as the model's mistake`, async () => {
+    const { layer } = setup([reply])
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const agent = yield* Agent
+        yield* agent.run("go to the products page")
+        const last = (yield* log).at(-1)
+        assert.equal(last?.kind, "problem")
+        assert.match(last?.text ?? "", /model made a mistake/)
+        assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+}
+
+test("only one command runs at a time", async () => {
+  const { requests, layer } = setup([says("Done.")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      yield* Effect.all([agent.run("first"), agent.run("second")], { concurrency: "unbounded" })
+      assert.deepEqual((yield* log).map((entry) => entry.text), ["first", "Done."])
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.equal(requests.length, 1)
 })

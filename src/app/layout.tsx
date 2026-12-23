@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import { NavLink } from "@/components/ui/nav-link"
 import { demos } from "@/data/demos"
+import { CommandPanel } from "./command-panel"
 import "./globals.css"
 import { Geist, Geist_Mono } from "next/font/google";
 import { cn } from "@/lib/utils";
@@ -34,9 +35,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </main>
           <aside
             aria-label="Command panel"
-            className="hidden w-80 shrink-0 border-l p-4 text-sm text-muted-foreground lg:block"
+            data-agent-hidden
+            className="hidden w-80 shrink-0 border-l p-4 text-sm lg:block"
           >
-            The AI command panel will live here.
+            <CommandPanel />
           </aside>
         </div>
       </body>

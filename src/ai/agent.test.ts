@@ -161,6 +161,7 @@ test("any other failure is explained and keeps the Connection", async () => {
       yield* agent.run("go to the products page")
       const last = (yield* log).at(-1)
       assert.equal(last?.kind, "problem")
+      assert.match(last?.text ?? "", /used up your free requests/)
       assert.match(last?.text ?? "", /free-models-per-day/)
       assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
       assert.equal((yield* SubscriptionRef.get((yield* Connection).state))._tag, "Connected")

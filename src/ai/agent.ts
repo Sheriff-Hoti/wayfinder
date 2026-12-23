@@ -81,6 +81,42 @@ const decodeErrorBody = Schema.decodeUnknownOption(
   ),
 )
 
+class KeyRejected extends Schema.TaggedError<KeyRejected>()("KeyRejected", {}) {}
+class FreeLimitReached extends Schema.TaggedError<FreeLimitReached>()("FreeLimitReached", { message: Schema.String }) {}
+class ModelUnavailable extends Schema.TaggedError<ModelUnavailable>()("ModelUnavailable", { message: Schema.String }) {}
+class ModelMistake extends Schema.TaggedError<ModelMistake>()("ModelMistake", { message: Schema.String }) {}
+
+type Reason = { readonly message: string; readonly http?: { readonly body?: string } }
+
+// OpenRouter's own explanation, when it sent one.
+const explanation = ({ http }: Reason) =>
+  Option.map(decodeErrorBody(http?.body), ({ error }) => `OpenRouter: ${error.metadata?.raw ?? error.message}`)
+
+const unavailable = (reason: Reason) =>
+  new ModelUnavailable({
+    message: Option.getOrElse(explanation(reason), () => `The model couldn't be reached. ${reason.message}`),
+  })
+const mistake = (reason: Reason) => new ModelMistake({ message: `The model made a mistake. ${reason.message}` })
+
+// Turns the provider's many error reasons into the few this app tells apart.
+const nameErrors = <A, R>(effect: Effect.Effect<A, AiError.AiError, R>) =>
+  Effect.catchReasons(
+    effect,
+    "AiError",
+    {
+      AuthenticationError: (reason) => (reason.kind === "InvalidKey" ? new KeyRejected() : unavailable(reason)),
+      RateLimitError: (reason) => {
+        const detail = Option.getOrElse(explanation(reason), () => reason.message)
+        return reason.http?.response?.headers["x-ratelimit-reset"]
+          ? new FreeLimitReached({ message: `You've used up your free requests for now. ${detail}` })
+          : new ModelUnavailable({ message: `All the free models are busy right now. Try again in a minute. ${detail}` })
+      },
+      ToolNotFoundError: mistake,
+      ToolParameterValidationError: mistake,
+    },
+    unavailable,
+  )
+
 export class Agent extends Context.Service<
   Agent,
   {
@@ -123,49 +159,25 @@ export class Agent extends Context.Service<
           ),
       })
 
-      const operate = Effect.fnUntraced(function* (command: string, key: Redacted.Redacted<string>) {
-        const languageModel = OpenAiLanguageModel.layer({ model, config: { strictJsonSchema: false, models: fallbacks } }).pipe(
+      const modelFor = (key: Redacted.Redacted<string>) =>
+        OpenAiLanguageModel.layer({ model, config: { strictJsonSchema: false, models: fallbacks } }).pipe(
           Layer.provide(OpenAiClient.layer({ apiKey: key, apiUrl: openRouterApi, transformClient: retryTwice })),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         )
-        yield* Effect.gen(function* () {
-          let prompt: string | [] = command
-          const used = new Set<string>()
-          for (let request = 0; request < maxRequests; request++) {
-            const reply = yield* chat.generateText({ prompt, toolkit })
-            for (const part of reply.content) if (part.type === "response-metadata" && part.modelId) used.add(part.modelId)
-            const text = reply.text.trim()
-            if (text) yield* add("answer", text, [...used].join(", then "))
-            if (reply.toolCalls.length === 0) {
-              if (!text || reply.finishReason !== "stop") yield* add("problem", "The model's reply broke off. Try again.")
-              return
-            }
-            // The chat already holds the command and the tool results.
-            prompt = []
-          }
-          yield* add("problem", `Stopped after ${maxRequests} requests to the model.`)
-        }).pipe(Effect.provide([languageModel, tools]))
-      })
 
-      const explain = Effect.fnUntraced(function* (error: AiError.AiError) {
-        const reason = error.reason
-        if (reason._tag === "AuthenticationError" && reason.kind === "InvalidKey") {
-          const problem = "OpenRouter no longer accepts this connection. Connect again."
-          yield* connection.disconnect(problem)
-          return yield* add("problem", problem)
+      const operate = Effect.fnUntraced(function* (command: string) {
+        const used = new Set<string>()
+        for (let request = 0; request < maxRequests; request++) {
+          // After the first request, the chat already holds the command and the tool results.
+          const reply = yield* nameErrors(chat.generateText({ prompt: request === 0 ? command : [], toolkit }))
+          for (const part of reply.content) if (part.type === "response-metadata" && part.modelId) used.add(part.modelId)
+          const text = reply.text.trim()
+          if (text) yield* add("answer", text, [...used].join(", then "))
+          if (reply.toolCalls.length > 0) continue
+          if (text && reply.finishReason === "stop") return
+          return yield* new ModelMistake({ message: "The model's reply broke off. Try again." })
         }
-        if (reason._tag === "ToolNotFoundError" || reason._tag === "ToolParameterValidationError") {
-          return yield* add("problem", `The model made a mistake. ${reason.message}`)
-        }
-        const body = "http" in reason ? decodeErrorBody(reason.http?.body) : Option.none()
-        const detail = Option.match(body, {
-          onNone: () => reason.message,
-          onSome: ({ error }) => `OpenRouter: ${error.metadata?.raw ?? error.message}`,
-        })
-        if (reason._tag === "RateLimitError" && !reason.http?.response?.headers["x-ratelimit-reset"]) {
-          return yield* add("problem", `All the free models are busy right now. Try again in a minute. ${detail}`)
-        }
-        yield* add("problem", Option.isSome(body) ? detail : `The model couldn't be reached. ${detail}`)
+        return yield* new ModelMistake({ message: `Stopped after ${maxRequests} requests to the model.` })
       })
 
       const run = Effect.fn("Agent.run")(function* (command: string) {
@@ -174,8 +186,17 @@ export class Agent extends Context.Service<
         const free = yield* SubscriptionRef.modify(state, (current) => [!current.running, { ...current, running: true }])
         if (!free) return
         yield* add("command", command)
-        yield* operate(command, connected.key).pipe(
-          Effect.catch(explain),
+        yield* operate(command).pipe(
+          Effect.provide([modelFor(connected.key), tools]),
+          Effect.catchTags({
+            KeyRejected: () => {
+              const problem = "OpenRouter no longer accepts this connection. Connect again."
+              return Effect.andThen(connection.disconnect(problem), add("problem", problem))
+            },
+            FreeLimitReached: ({ message }) => add("problem", message),
+            ModelUnavailable: ({ message }) => add("problem", message),
+            ModelMistake: ({ message }) => add("problem", message),
+          }),
           Effect.catchDefect((defect) => add("problem", `Something went wrong. ${defect}`)),
           Effect.onInterrupt(() => add("problem", "Stopped.")),
           Effect.ensuring(SubscriptionRef.update(state, (current) => ({ ...current, running: false }))),

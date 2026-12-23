@@ -40,6 +40,14 @@ export class Connection extends Context.Service<
       const disconnect = (problem?: string) =>
         SubscriptionRef.set(state, problem ? { _tag: "Disconnected", problem } : { _tag: "Disconnected" })
 
+      const storageBlocked = disconnect("Your browser blocked the connection. Check its privacy settings.")
+      // A bug in our code: log it for us, and let the person try again.
+      const reportBug = (defect: unknown) =>
+        Effect.andThen(
+          Effect.logError("Connecting to OpenRouter failed unexpectedly", defect),
+          disconnect("Something went wrong in Wayfinder. Try again."),
+        )
+
       const start = Effect.fn("Connection.start")(function* (options: { origin: string; returnTo: string }) {
         const login = { verifier: yield* randomText, state: yield* randomText, returnTo: options.returnTo }
         yield* pending.set(pendingKey, login)
@@ -53,7 +61,11 @@ export class Connection extends Context.Service<
           limit: "1",
           expiration: "1-day",
         })}`
-      }, Effect.catchCause(() => Effect.as(disconnect("Your browser blocked the connection. Check its privacy settings."), undefined)))
+      }, Effect.catchTags({
+        KeyValueStoreError: () => Effect.as(storageBlocked, undefined),
+        // Our own login didn't fit its schema.
+        SchemaError: Effect.die,
+      }), Effect.catchDefect((defect) => Effect.as(reportBug(defect), undefined)))
 
       const exchange = (code: string, verifier: string) =>
         HttpClientRequest.post(`${openRouterApi}/auth/keys`).pipe(
@@ -61,6 +73,8 @@ export class Connection extends Context.Service<
           HttpClient.filterStatusOk(http).execute,
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ key: Schema.String }))),
         )
+
+      const unreadable = disconnect("Wayfinder didn't understand OpenRouter's answer. Try again.")
 
       let finished = false
       const finish = Effect.fn("Connection.finish")(function* (params: URLSearchParams) {
@@ -80,13 +94,34 @@ export class Connection extends Context.Service<
 
         yield* exchange(code, login.verifier).pipe(
           Effect.timeout("30 seconds"),
-          Effect.matchEffect({
-            onFailure: () => disconnect("OpenRouter didn't approve the connection. Try again."),
-            onSuccess: ({ key }) => SubscriptionRef.set(state, { _tag: "Connected", key: Redacted.make(key) }),
+          Effect.flatMap(({ key }) => SubscriptionRef.set(state, { _tag: "Connected", key: Redacted.make(key) })),
+          Effect.catchReasons(
+            "HttpClientError",
+            {
+              TransportError: () => disconnect("OpenRouter couldn't be reached. Check your internet connection and try again."),
+              StatusCodeError: ({ response: { status } }) =>
+                disconnect(
+                  status === 429 || status >= 500
+                    ? "OpenRouter is having trouble right now. Try again in a minute."
+                    : "OpenRouter didn't approve the connection. Try again.",
+                ),
+              DecodeError: () => unreadable,
+              EmptyBodyError: () => unreadable,
+            },
+            // The other reasons mean we built the request wrong.
+            Effect.die,
+          ),
+          Effect.catchTags({
+            TimeoutError: () => disconnect("OpenRouter took too long to answer. Try again."),
+            SchemaError: () => unreadable,
           }),
         )
         return login.returnTo
-      }, Effect.catchCause(() => Effect.as(disconnect("OpenRouter wasn't connected. You can try again."), "/")))
+      }, Effect.catchTags({
+        KeyValueStoreError: () => Effect.as(storageBlocked, "/"),
+        // The login saved in the browser was damaged. The next one replaces it.
+        SchemaError: () => Effect.as(disconnect("OpenRouter wasn't connected. You can try again."), "/"),
+      }), Effect.catchDefect((defect) => Effect.as(reportBug(defect), "/")))
 
       return Connection.of({ state, start, finish, disconnect })
     }),

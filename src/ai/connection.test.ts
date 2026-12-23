@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
-import { Effect, Layer, Redacted, SubscriptionRef } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { Effect, Fiber, Layer, Logger, Redacted, SubscriptionRef } from "effect"
+import { HttpClient, HttpClientError, type HttpClientRequest, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
+import { TestClock } from "effect/testing"
 import { Connection } from "./connection.ts"
 
 // Stands in for OpenRouter: gives out a key only for the code and verifier that match the login it was shown.
@@ -95,6 +96,70 @@ test("a login OpenRouter rejects leaves them disconnected with a reason", async 
   )
 })
 
+type Answer = (
+  request: HttpClientRequest.HttpClientRequest,
+) => Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>
+const responds = (body: string, status = 200): Answer => (request) =>
+  Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body, { status })))
+
+for (const [name, answer, expected] of [
+  ["a rejection", responds("{}", 403), /didn't approve/],
+  [
+    "a network failure",
+    (request) =>
+      Effect.fail(new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request }) })),
+    /couldn't be reached/,
+  ],
+  ["no answer", () => Effect.never, /took too long/],
+  ["an outage at OpenRouter", responds("{}", 503), /having trouble/],
+  ["too many logins at once", responds("{}", 429), /having trouble/],
+  ["a reply without a key", responds("{}"), /didn't understand/],
+  ["a reply that isn't JSON", responds("<html>"), /didn't understand/],
+] as ReadonlyArray<[string, Answer, RegExp]>) {
+  test(`${name} during login is explained as what it is`, { timeout: 5000 }, async () => {
+    const openRouter = { login: { challenge: "", exchanges: 0 }, layer: Layer.succeed(HttpClient.HttpClient, HttpClient.make(answer)) }
+    await run(
+      openRouter,
+      Effect.gen(function* () {
+        const { connection, state } = yield* startLogin(openRouter)
+        const fiber = yield* Effect.forkChild(connection.finish(new URLSearchParams({ code: "good-code", state })))
+        while (fiber.pollUnsafe() === undefined) {
+          yield* TestClock.adjust("10 seconds")
+          yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
+        }
+        assert.equal(yield* Fiber.join(fiber), "/products")
+        const after = yield* SubscriptionRef.get(connection.state)
+        assert.match((after._tag === "Disconnected" && after.problem) || "", expected)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+  })
+}
+
+test("a bug in our code is logged, not blamed on the browser, and doesn't leave the login hanging", async () => {
+  const bug = Effect.die(new Error("a bug"))
+  const broken = Layer.succeed(
+    KeyValueStore.KeyValueStore,
+    KeyValueStore.makeStringOnly({ get: () => bug, set: () => bug, remove: () => bug, clear: bug, clearPrefix: () => bug, size: bug, keys: bug }),
+  )
+  const logged: Array<string> = []
+  const logger = Logger.layer([Logger.map(Logger.formatLogFmt, (line) => void logged.push(line))])
+  await run(
+    fakeOpenRouter(),
+    Effect.gen(function* () {
+      const connection = yield* Connection
+      const problem = Effect.map(SubscriptionRef.get(connection.state), (now) => (now._tag === "Disconnected" && now.problem) || "")
+      assert.equal(yield* connection.start({ origin: "https://wayfinder.test", returnTo: "/products" }), undefined)
+      assert.match(yield* problem, /Something went wrong/)
+      assert.equal(logged.length, 1)
+      assert.equal(yield* connection.finish(new URLSearchParams({ code: "good-code", state: "any" })), "/")
+      assert.match(yield* problem, /Something went wrong/)
+      assert.equal(logged.length, 2)
+      assert.ok(logged.every((line) => line.includes("a bug")))
+    }).pipe(Effect.provide(logger)),
+    broken,
+  )
+})
+
 // React runs effects twice in development, and a code only works once.
 test("finishing the same login twice still connects, and uses the code once", async () => {
   const openRouter = fakeOpenRouter()
@@ -136,9 +201,9 @@ test("a browser that blocks storage gets an explanation instead of hanging", asy
       const connection = yield* Connection
       const problem = Effect.map(SubscriptionRef.get(connection.state), (now) => now._tag === "Disconnected" && now.problem)
       assert.equal(yield* connection.start({ origin: "https://wayfinder.test", returnTo: "/products" }), undefined)
-      assert.ok(yield* problem)
+      assert.match((yield* problem) || "", /browser blocked/)
       assert.equal(yield* connection.finish(new URLSearchParams({ code: "good-code", state: "any" })), "/")
-      assert.ok(yield* problem)
+      assert.match((yield* problem) || "", /browser blocked/)
     }),
     blocked,
   )

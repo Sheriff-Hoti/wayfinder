@@ -55,7 +55,9 @@ export function ContactForm() {
           <FieldError match="tooShort">Write at least 10 characters.</FieldError>
         </Field>
         <div>
-          <Button type="submit">Send message</Button>
+          <Button type="submit" data-agent-confirm="Sends the message in the contact form">
+            Send message
+          </Button>
         </div>
         <p role="status" className="text-sm">
           {sentTo && `Thanks, ${sentTo}. Your message was sent.`}

@@ -1,0 +1,260 @@
+import assert from "node:assert/strict"
+import { after, afterEach, before, beforeEach, test } from "node:test"
+import { JSDOM } from "jsdom"
+import type { ComponentType } from "react"
+import type { Root } from "react-dom/client"
+
+// The real pages, command panel and ui-sdk bridge. Only OpenRouter is fake.
+
+const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
+  url: "http://localhost/",
+  pretendToBeVisual: true,
+})
+const { window } = dom
+for (const key of Object.getOwnPropertyNames(window)) {
+  if (!(key in globalThis)) Object.defineProperty(globalThis, key, { get: () => window[key], configurable: true })
+}
+// Node has its own versions of these, which jsdom's elements don't accept.
+for (const key of ["window", "document", "navigator", "sessionStorage", "Event", "EventTarget", "CustomEvent", "FormData", "AbortController", "AbortSignal"]) {
+  Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
+}
+// Makes ui-sdk's development warnings fail the test.
+Object.assign(globalThis, { __UI_SDK_STRICT__: true })
+// What ui-sdk needs and jsdom lacks, from the ui-sdk skill's testing guide.
+Object.assign(window.HTMLElement.prototype, { showPopover() {}, hidePopover() {} })
+Object.assign(window.Element.prototype, {
+  getAnimations: () => [],
+  scrollIntoView() {},
+  checkVisibility: () => true,
+  getClientRects: () => [],
+})
+Object.assign(window.document, { elementFromPoint: () => null, elementsFromPoint: () => [] })
+Object.assign(globalThis, {
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+})
+const style = window.document.createElement("style")
+style.textContent = "[popover] { display: block !important }"
+window.document.head.append(style)
+
+type Step = { ref: string; action: string; args?: Array<unknown> }
+type Reply = { tool: "act"; steps: Array<Step> } | { tool: "snapshot" } | string
+
+let replies: Array<Reply> = []
+// What the model was sent, one entry per request.
+let requests: Array<string> = []
+globalThis.fetch = async (input, init) => {
+  const url = String(input instanceof Request ? input.url : input)
+  if (url.endsWith("/auth/keys")) return Response.json({ key: "sk-test" })
+  assert.equal(url, "https://openrouter.ai/api/v1/chat/completions")
+  const { messages } = JSON.parse(await new Response(init?.body).text())
+  requests.push(JSON.stringify(messages))
+  const reply = replies.shift() ?? "Done."
+  const message =
+    typeof reply === "string"
+      ? { role: "assistant", content: reply }
+      : {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: `call-${requests.length}`,
+              type: "function",
+              function: {
+                name: reply.tool,
+                arguments: JSON.stringify(reply.tool === "act" ? { steps: reply.steps } : {}),
+              },
+            },
+          ],
+        }
+  const finish_reason = typeof reply === "string" ? "stop" : "tool_calls"
+  return Response.json({ id: "gen-1", object: "chat.completion", model: "m", created: 1, choices: [{ index: 0, message, finish_reason }] })
+}
+
+const React = await import("react")
+const { createRoot } = await import("react-dom/client")
+const { finishConnecting } = await import("@/ai/browser")
+const { CommandPanel } = await import("./command-panel")
+const { ContactForm } = await import("./contact/contact-form")
+const { DashboardTabs } = await import("./dashboard/dashboard-tabs")
+const { SignupWizard } = await import("./signup/signup-wizard")
+
+const until = async <T,>(what: string, check: () => T | undefined | null | false): Promise<T> => {
+  for (let tries = 0; tries < 400; tries++) {
+    const found = check()
+    if (found) return found
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`Never happened: ${what}\n${document.body.textContent}`)
+}
+const button = (name: string, within: ParentNode = document) =>
+  [...within.querySelectorAll("button")].find((el) => el.textContent?.trim() === name)
+const click = (name: string, within?: ParentNode) => {
+  const found = button(name, within)
+  assert.ok(found, `no "${name}" button`)
+  found.click()
+}
+// The question's dialog, not the dashboard's own.
+const question = () =>
+  [...document.querySelectorAll('[role="alertdialog"][data-open]')].find((el) => button("Approve", el))
+const main = () => document.querySelector("main")!
+const idle = () => until("the command ends", () => button("Send"))
+
+const send = (text: string) => {
+  const input = document.querySelector<HTMLInputElement>('input[name="command"]')!
+  input.value = text
+  input.form!.requestSubmit()
+}
+
+let root: Root
+const open = async (Page: ComponentType) => {
+  root.render(
+    <>
+      <main>
+        <Page />
+      </main>
+      <aside data-agent-hidden>
+        <CommandPanel />
+      </aside>
+    </>,
+  )
+  await until("the page shows", () => document.querySelector("main button") && button("Send"))
+}
+
+before(async () => {
+  window.sessionStorage.setItem("openrouter-login", JSON.stringify({ verifier: "v", state: "s", returnTo: "/" }))
+  await finishConnecting(new URLSearchParams({ code: "c", state: "s" }))
+})
+beforeEach(() => {
+  replies = []
+  requests = []
+  const container = document.body.appendChild(document.createElement("div"))
+  root = createRoot(container)
+})
+afterEach(async () => {
+  root.unmount()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  document.body.replaceChildren()
+})
+after(() => window.close())
+
+const contactDetails: Array<Step> = [
+  { ref: "Contact name", action: "setValue", args: ["Ada"] },
+  { ref: "Contact email", action: "setValue", args: ["ada@example.com"] },
+  { ref: "Subject", action: "setValue", args: ["Support"] },
+  { ref: "Message", action: "setValue", args: ["Hello, this is a test."] },
+]
+
+const finalActions: Array<{ name: string; Page: ComponentType; steps: Array<Step>; asks: RegExp; done: string }> = [
+  {
+    name: "resetting the dashboard",
+    Page: DashboardTabs,
+    steps: [{ ref: "Reset statistics", action: "press", args: ["Reset to zero"] }],
+    asks: /statistic/,
+    done: "Statistics reset.",
+  },
+  {
+    name: "creating an account",
+    Page: SignupWizard,
+    steps: [
+      { ref: "Full name", action: "setValue", args: ["Ada"] },
+      { ref: "Email", action: "setValue", args: ["ada@example.com"] },
+      { ref: "Password", action: "setValue", args: ["correct horse"] },
+      { ref: "Continue", action: "press" },
+      { ref: "Role", action: "setValue", args: ["Developer"] },
+      { ref: "Continue", action: "press" },
+      { ref: "Create account", action: "press" },
+    ],
+    asks: /account/,
+    done: "Your account is ready.",
+  },
+  {
+    name: "sending the contact form",
+    Page: ContactForm,
+    steps: [...contactDetails, { ref: "Send message", action: "press" }],
+    asks: /message/,
+    done: "Your message was sent.",
+  },
+]
+
+for (const { name, Page, steps, asks, done } of finalActions) {
+  test(`${name} waits for the person, and happens once they approve`, async () => {
+    await open(Page)
+    replies = [{ tool: "act", steps }]
+    send("do it")
+    const dialog = await until("the question", question)
+    assert.match(dialog.querySelector("p")?.textContent ?? "", asks)
+    assert.ok(!main().textContent?.includes(done), "nothing happens before the answer")
+    assert.equal(requests.length, 1, "the agent waits too")
+
+    click("Approve", dialog)
+    await idle()
+    assert.ok(main().textContent?.includes(done))
+    assert.equal(question(), undefined)
+  })
+
+  test(`${name} doesn't happen when the person refuses, and the agent is told`, async () => {
+    await open(Page)
+    replies = [{ tool: "act", steps }]
+    send("do it")
+    click("Refuse", await until("the question", question))
+    await idle()
+    assert.ok(!main().textContent?.includes(done))
+    assert.equal(requests.length, 2)
+    assert.match(requests[1]!, /The person said no/)
+  })
+
+  test(`${name} doesn't happen when the person stops the command`, async () => {
+    await open(Page)
+    replies = [{ tool: "act", steps }]
+    send("do it")
+    click("Stop", await until("the question", question))
+    await idle()
+    await until("the question closes", () => !question())
+    assert.ok(!main().textContent?.includes(done))
+    assert.equal(requests.length, 1, "the agent doesn't carry on")
+    assert.match(document.querySelector('[role="log"]')?.textContent ?? "", /Stopped\.$/)
+  })
+}
+
+test("the agent can neither see nor answer the question", async () => {
+  await open(ContactForm)
+  const { createAgent } = await import("@ui-sdk/react/agent")
+  const other = createAgent({ allow: () => true })
+  replies = [{ tool: "act", steps: [...contactDetails, { ref: "Send message", action: "press" }] }]
+  send("send it")
+  const dialog = await until("the question", question)
+
+  assert.doesNotMatch(JSON.stringify(other.snapshot()), /Approve|Refuse|Let the agent/)
+  assert.doesNotMatch(JSON.stringify(await other.query({ text: "Approve" })), /"component"/)
+  assert.equal((await other.act({ steps: [{ ref: "Approve", action: "press" }] })).ok, false)
+  assert.ok(question(), "still waiting for the person")
+  click("Refuse", dialog)
+  await idle()
+})
+
+test("the agent can't get around the question by closing the dashboard's dialog itself", async () => {
+  await open(DashboardTabs)
+  replies = [{ returnValue: "confirm" }, { returnValue: "confirm", reason: "close-press" }].flatMap((options) => [
+    { tool: "act", steps: [{ ref: "Reset statistics", action: "press" }] },
+    { tool: "act", steps: [{ ref: "alert-dialog", action: "close", args: [options] }] },
+  ])
+  send("reset it")
+  await until("every reply is used", () => requests.length === 5)
+  await idle()
+  // Otherwise the steps were refused for another reason, and this proves nothing.
+  assert.match(requests[2]!, /\\"ok\\":true/)
+  assert.ok(!main().textContent?.includes("Statistics reset."))
+})
+
+test("a person using the page isn't asked", async () => {
+  await open(DashboardTabs)
+  click("Reset statistics")
+  await until("the dashboard's own dialog", () => button("Reset to zero"))
+  click("Reset to zero")
+  await until("the reset", () => main().textContent?.includes("Statistics reset."))
+  assert.equal(question(), undefined)
+})

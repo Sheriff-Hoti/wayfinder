@@ -1,12 +1,16 @@
 "use client"
 
 import { createAgent } from "@ui-sdk/react/agent"
+import { createConfirm } from "@ui-sdk/react/alert-dialog"
 import { Effect, Fiber, Layer, ManagedRuntime, Stream, SubscriptionRef } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { useEffect, useState } from "react"
 import { Agent, type AgentState, Page } from "./agent"
 import { Connection, type ConnectionState } from "./connection"
+
+// Asks the person before the agent does something marked data-agent-confirm. The command panel shows the question.
+export const askPerson = createConfirm<string>()
 
 // One runtime for the whole visit: the key lives in it, so a reload forgets the key.
 const runtime = ManagedRuntime.make(
@@ -15,7 +19,9 @@ const runtime = ManagedRuntime.make(
     Layer.provide([
       FetchHttpClient.layer,
       KeyValueStore.layerStorage(() => sessionStorage),
-      Layer.sync(Page, () => createAgent()),
+      Layer.sync(Page, () =>
+        createAgent({ allow: (step, { signal }) => (step.confirm ? askPerson(step.confirm, { signal }) : true) }),
+      ),
     ]),
   ),
 )

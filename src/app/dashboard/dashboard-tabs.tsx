@@ -50,11 +50,7 @@ export function DashboardTabs() {
           ))}
         </ul>
         <div className="flex items-center gap-4">
-          <AlertDialog
-            onOpenChange={(open, details) => {
-              if (!open && details.returnValue === "confirm") setReset(true)
-            }}
-          >
+          <AlertDialog>
             <AlertDialogTrigger render={<Button variant="outline" />}>Reset statistics</AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
@@ -67,7 +63,8 @@ export function DashboardTabs() {
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
                   variant="destructive"
-                  value="confirm"
+                  // Not in onOpenChange: an agent can close the dialog with any returnValue, without being asked.
+                  onClick={() => setReset(true)}
                   data-agent-confirm="Resets every dashboard statistic to zero"
                 >
                   Reset to zero

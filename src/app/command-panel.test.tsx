@@ -18,6 +18,8 @@ for (const key of Object.getOwnPropertyNames(window)) {
 for (const key of ["window", "document", "navigator", "sessionStorage", "Event", "EventTarget", "CustomEvent", "FormData", "AbortController", "AbortSignal"]) {
   Object.defineProperty(globalThis, key, { value: window[key], configurable: true, writable: true })
 }
+// Makes ui-sdk's development warnings fail the test.
+Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 // What ui-sdk needs and jsdom lacks, from the ui-sdk skill's testing guide.
 Object.assign(window.HTMLElement.prototype, { showPopover() {}, hidePopover() {} })
 Object.assign(window.Element.prototype, {
@@ -232,6 +234,20 @@ test("the agent can neither see nor answer the question", async () => {
   assert.ok(question(), "still waiting for the person")
   click("Refuse", dialog)
   await idle()
+})
+
+test("the agent can't get around the question by closing the dashboard's dialog itself", async () => {
+  await open(DashboardTabs)
+  replies = [{ returnValue: "confirm" }, { returnValue: "confirm", reason: "close-press" }].flatMap((options) => [
+    { tool: "act", steps: [{ ref: "Reset statistics", action: "press" }] },
+    { tool: "act", steps: [{ ref: "alert-dialog", action: "close", args: [options] }] },
+  ])
+  send("reset it")
+  await until("every reply is used", () => requests.length === 5)
+  await idle()
+  // Otherwise the steps were refused for another reason, and this proves nothing.
+  assert.match(requests[2]!, /\\"ok\\":true/)
+  assert.ok(!main().textContent?.includes("Statistics reset."))
 })
 
 test("a person using the page isn't asked", async () => {

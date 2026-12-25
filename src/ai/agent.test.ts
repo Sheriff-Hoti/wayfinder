@@ -200,9 +200,50 @@ test("a reply that breaks off is a problem, not an answer", async () => {
     Effect.gen(function* () {
       yield* (yield* Agent).run("go to the products page")
       assert.deepEqual((yield* log).map((entry) => entry.kind), ["command", "answer", "problem"])
+      assert.equal((yield* log).at(-1)?.text, "The model's reply broke off. Try again.")
     }).pipe(Effect.provide(layer)),
   )
 })
+
+const disconnected = { code: 502, message: "Provider disconnected mid-stream" }
+for (const [name, body, explanation] of [
+  ["instead of a reply", { error: disconnected }, disconnected.message],
+  [
+    "beside a partial reply",
+    {
+      id: "gen-1",
+      model: "m",
+      created: 1,
+      choices: [
+        { index: 0, message: { role: "assistant", content: "I was about" }, finish_reason: "error", error: disconnected },
+      ],
+    },
+    disconnected.message,
+  ],
+  [
+    "with the provider's own words",
+    { error: { code: 502, message: "Provider returned error", metadata: { raw: "m is overloaded." } } },
+    "m is overloaded.",
+  ],
+  [
+    "with provider details that aren't text",
+    { error: { ...disconnected, metadata: { raw: { status: "down" } } } },
+    disconnected.message,
+  ],
+] as const) {
+  test(`an error inside a successful reply is explained: ${name}`, async () => {
+    const { requests, layer } = setup([() => Response.json(body)])
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* (yield* Agent).run("go to the products page")
+        const last = (yield* log).at(-1)
+        assert.equal(last?.kind, "problem")
+        assert.equal(last?.text, `OpenRouter: ${explanation}`)
+      }).pipe(Effect.provide(layer)),
+    )
+    assert.equal(requests.length, 1)
+  })
+}
 
 test("a command stops after 8 model requests", async () => {
   const { requests, layer } = setup([calls("snapshot", {})])

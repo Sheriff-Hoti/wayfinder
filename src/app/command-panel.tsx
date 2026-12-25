@@ -3,7 +3,17 @@
 import { usePathname } from "next/navigation"
 import { useRef } from "react"
 import type { LogEntry } from "@/ai/agent"
-import { disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
+import { askPerson, disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -115,6 +125,33 @@ function Commands() {
       <Button variant="ghost" size="sm" className="self-start" disabled={running} onClick={() => disconnect()}>
         Disconnect
       </Button>
+      <Question onStop={() => stop.current?.()} />
     </>
+  )
+}
+
+function Question({ onStop }: { onStop: () => void }) {
+  return (
+    // In the body, because the panel is hidden on narrow windows and the question must not be.
+    <AlertDialog controller={askPerson.controller} container={document.body}>
+      <AlertDialogContent data-agent-hidden>
+        {({ payload }) => (
+          <>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Let the agent do this?</AlertDialogTitle>
+              <AlertDialogDescription>{String(payload ?? "")}.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              {/* The dialog covers the panel's own Stop button. */}
+              <Button variant="ghost" onClick={onStop}>
+                Stop
+              </Button>
+              <AlertDialogCancel>Refuse</AlertDialogCancel>
+              <AlertDialogAction value="confirm">Approve</AlertDialogAction>
+            </AlertDialogFooter>
+          </>
+        )}
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }

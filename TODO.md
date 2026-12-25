@@ -9,7 +9,7 @@ What's left for v1 of the command panel, in order. Terms are in [GLOSSARY.md](GL
 
 ## Slice 2: safety and "What the agent saw"
 
-- [ ] Confirmation dialog before the agent resets the dashboard, creates an account or sends the contact form. Until then the reset is refused, but **the agent can submit the other two without asking**.
+- [x] Confirmation dialog before the agent resets the dashboard, creates an account or sends the contact form
 - [ ] Make email fields redacted fields
 - [ ] Expand a step to see exactly what the model received, with `[redacted]` in place of private values
 - [ ] Content Security Policy: the site connects only to itself and OpenRouter. **Needed before a public deploy.**

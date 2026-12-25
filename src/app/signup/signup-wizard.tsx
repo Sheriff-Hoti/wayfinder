@@ -161,7 +161,13 @@ export function SignupWizard() {
                 Back
               </Button>
             )}
-            <Button type="submit">{step === signupSteps.length - 1 ? "Create account" : "Continue"}</Button>
+            {step === signupSteps.length - 1 ? (
+              <Button type="submit" data-agent-confirm="Creates an account with the details you see on this page">
+                Create account
+              </Button>
+            ) : (
+              <Button type="submit">Continue</Button>
+            )}
           </div>
         </FieldGroup>
       </form>

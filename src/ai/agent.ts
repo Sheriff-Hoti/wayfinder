@@ -2,7 +2,7 @@ import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat"
 import { agentTools, type createAgent } from "@ui-sdk/core/agent"
 import { Context, Effect, Layer, Option, type Redacted, Schedule, Schema, SubscriptionRef } from "effect"
 import { type AiError, Chat, Tool, Toolkit } from "effect/ai"
-import { HttpClient, HttpClientError } from "effect/http"
+import { HttpClient, HttpClientError, type HttpClientResponse } from "effect/http"
 import { Connection, openRouterApi } from "./connection.ts"
 
 // Free models are often busy, so OpenRouter tries these in order. Each has a different provider.
@@ -69,15 +69,30 @@ const retryTwice = (client: HttpClient.HttpClient) =>
     HttpClient.retry({ while: canRetry, schedule: Schedule.exponential("1 second"), times: 2 }),
   )
 
+const ReportedError = Schema.Struct({
+  error: Schema.Struct({
+    message: Schema.String,
+    // What the model's provider said, when it was the provider that failed.
+    metadata: Schema.optional(Schema.Struct({ raw: Schema.optional(Schema.Unknown) })),
+  }),
+})
+// The error is the whole body, or sits beside the partial reply it broke off.
 const decodeErrorBody = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      error: Schema.Struct({
-        message: Schema.String,
-        // What the model's provider said, when it was the provider that failed.
-        metadata: Schema.optional(Schema.Struct({ raw: Schema.optional(Schema.String) })),
-      }),
-    }),
+  Schema.fromJsonString(Schema.Union([ReportedError, Schema.Struct({ choices: Schema.NonEmptyArray(ReportedError) })])),
+)
+
+// OpenRouter answers 200 before the model finishes, so a later error arrives inside a successful reply.
+const failOnReportedError = HttpClient.transformResponse(
+  Effect.tap((response: HttpClientResponse.HttpClientResponse) =>
+    Effect.flatMap(response.text, (body) =>
+      Option.isNone(decodeErrorBody(body))
+        ? Effect.void
+        : Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.StatusCodeError({ request: response.request, response }),
+            }),
+          ),
+    ),
   ),
 )
 
@@ -90,7 +105,11 @@ type Reason = { readonly message: string; readonly http?: { readonly body?: stri
 
 // OpenRouter's own explanation, when it sent one.
 const explanation = ({ http }: Reason) =>
-  Option.map(decodeErrorBody(http?.body), ({ error }) => `OpenRouter: ${error.metadata?.raw ?? error.message}`)
+  Option.map(decodeErrorBody(http?.body), (body) => {
+    const { error } = "choices" in body ? body.choices[0] : body
+    const raw = error.metadata?.raw
+    return `OpenRouter: ${typeof raw === "string" ? raw : error.message}`
+  })
 
 const unavailable = (reason: Reason) =>
   new ModelUnavailable({
@@ -161,7 +180,13 @@ export class Agent extends Context.Service<
 
       const modelFor = (key: Redacted.Redacted<string>) =>
         OpenAiLanguageModel.layer({ model, config: { strictJsonSchema: false, models: fallbacks } }).pipe(
-          Layer.provide(OpenAiClient.layer({ apiKey: key, apiUrl: openRouterApi, transformClient: retryTwice })),
+          Layer.provide(
+            OpenAiClient.layer({
+              apiKey: key,
+              apiUrl: openRouterApi,
+              transformClient: (client) => failOnReportedError(retryTwice(client)),
+            }),
+          ),
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         )
 

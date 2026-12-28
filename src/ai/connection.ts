@@ -7,7 +7,8 @@ import { KeyValueStore } from "effect/persistence"
 export const openRouterApi = "https://openrouter.ai/api/v1"
 
 export type ConnectionState =
-  | { readonly _tag: "Disconnected"; readonly problem?: string }
+  // keyStillWorks: the person disconnected, so OpenRouter still accepts the key.
+  | { readonly _tag: "Disconnected"; readonly problem?: string; readonly keyStillWorks?: true }
   | { readonly _tag: "Connecting" }
   | { readonly _tag: "Connected"; readonly key: Redacted.Redacted<string> }
 
@@ -22,7 +23,7 @@ export class Connection extends Context.Service<
     start(options: { readonly origin: string; readonly returnTo: string }): Effect.Effect<string | undefined>
     // Returns the page to go back to, or nothing when this visit's login was already finished.
     finish(params: URLSearchParams): Effect.Effect<string | undefined>
-    // The key keeps working on OpenRouter until it expires or the person deletes it there.
+    // Without a problem, the person asked to. The key keeps working on OpenRouter until it expires or they delete it there.
     disconnect(problem?: string): Effect.Effect<void>
   }
 >()("wayfinder/ai/Connection") {
@@ -38,7 +39,7 @@ export class Connection extends Context.Service<
       const randomText = Effect.map(random.randomBytes(32), Base64Url.encode)
 
       const disconnect = (problem?: string) =>
-        SubscriptionRef.set(state, problem ? { _tag: "Disconnected", problem } : { _tag: "Disconnected" })
+        SubscriptionRef.set(state, problem ? { _tag: "Disconnected", problem } : { _tag: "Disconnected", keyStillWorks: true })
 
       const storageBlocked = disconnect("Your browser blocked the connection. Check its privacy settings.")
       // A bug in our code: log it for us, and let the person try again.

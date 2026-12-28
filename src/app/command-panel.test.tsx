@@ -400,3 +400,14 @@ test("each step expands to what the model received from it", async () => {
   }
   assert.match(seen[3]!, /No component/)
 })
+
+// Last, because a visit can connect only once.
+test("disconnecting says the key still works and links to where to delete it", async () => {
+  await open(ContactForm)
+  const link = () => document.querySelector<HTMLAnchorElement>('a[href="https://openrouter.ai/settings/keys"]')
+  assert.equal(link(), null)
+  click("Disconnect")
+  await until("the link", link)
+  assert.match(link()!.closest("p")?.textContent ?? "", /still works on OpenRouter/)
+  assert.ok(button("Connect OpenRouter"))
+})

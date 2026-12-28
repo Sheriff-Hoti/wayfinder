@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import { NavLink } from "@/components/ui/nav-link"
 import { demos } from "@/data/demos"
-import { CommandPanel } from "./command-panel"
+import { LazyCommandPanel } from "./lazy-command-panel"
 import "./globals.css"
 import { Geist, Geist_Mono } from "next/font/google";
 import { cn } from "@/lib/utils";
@@ -38,7 +38,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             data-agent-hidden
             className="hidden w-80 shrink-0 border-l p-4 text-sm lg:block"
           >
-            <CommandPanel />
+            <LazyCommandPanel />
           </aside>
         </div>
       </body>

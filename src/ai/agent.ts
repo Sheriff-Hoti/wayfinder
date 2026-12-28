@@ -13,6 +13,7 @@ const maxRequests = 8
 
 const system = `You operate the Wayfinder website for the person using it, through the tools you are given.
 Open a page by pressing its link in the main navigation, by name.
+Answer questions from the names and values the tools return.
 Do only what the person asked. Take steps marked "confirm" without asking first: the page asks the person to approve them.
 If the person says no to a step, don't try it again. When you are done, say what you did in one short sentence.
 If something needs the person, or can't be done, say so plainly.`
@@ -198,7 +199,14 @@ export class Agent extends Context.Service<
         const used = new Set<string>()
         for (let request = 0; request < maxRequests; request++) {
           // After the first request, the chat already holds the command and the tool results.
-          const reply = yield* nameErrors(chat.generateText({ prompt: request === 0 ? command : [], toolkit }))
+          const reply = yield* nameErrors(
+            chat.generateText({
+              prompt: request === 0 ? command : [],
+              toolkit,
+              // The last request must be an answer: nothing could follow up on another tool call.
+              toolChoice: request === maxRequests - 1 ? "none" : "auto",
+            }),
+          )
           for (const part of reply.content) if (part.type === "response-metadata" && part.modelId) used.add(part.modelId)
           const text = reply.text.trim()
           if (text) yield* add("answer", text, [...used].join(", then "))

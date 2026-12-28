@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { PasswordInput, PasswordInputControl, PasswordInputToggle } from "@/components/ui/password-input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Readout } from "@/components/ui/readout"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { roles, signupSteps, teamSizes } from "@/data/signup"
 
@@ -38,7 +39,12 @@ export function SignupWizard() {
     return (
       <Card role="status" className="mt-6">
         <CardContent className="flex flex-col items-start gap-4">
-          <p>Welcome, {values.name}. Your account is ready.</p>
+          <Readout
+            role="group"
+            aria-label="Status"
+            value={`Welcome, ${values.name}. Your account is ready.`}
+            render={<p />}
+          />
           <Button
             variant="secondary"
             onClick={() => {

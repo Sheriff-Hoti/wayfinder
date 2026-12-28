@@ -80,6 +80,8 @@ const { finishConnecting } = await import("@/ai/browser")
 const { CommandPanel } = await import("./command-panel")
 const { ContactForm } = await import("./contact/contact-form")
 const { DashboardTabs } = await import("./dashboard/dashboard-tabs")
+const { ProductList } = await import("./products/product-list")
+const { SettingsForm } = await import("./settings/settings-form")
 const { SignupWizard } = await import("./signup/signup-wizard")
 
 const until = async <T,>(what: string, check: () => T | undefined | null | false): Promise<T> => {
@@ -319,3 +321,50 @@ test("the person can clear the conversation, but not while a command is running"
   await until("the answer", () => document.querySelector('[role="log"]')?.textContent?.includes("Done."))
   assert.doesNotMatch(requests.at(-1)!, /send it/)
 })
+
+type Entry = { component: string; label?: string; value?: unknown; offPage?: boolean }
+// The readouts the agent sees after these steps, as [name, value].
+const readAfter = async (Page: ComponentType, steps: Array<Step>) => {
+  await open(Page)
+  replies = [{ tool: "act", steps }, { tool: "snapshot" }]
+  send("look")
+  await until("every reply is used or the question", () => requests.length === 3 || question())
+  if (question()) click("Approve", question())
+  await idle()
+  return (JSON.parse(toolResults().at(-1)!) as Array<Entry>)
+    .filter(({ component, offPage }) => component === "readout" && !offPage)
+    .map(({ label, value }) => [label, value])
+}
+
+test("the agent can read the products it filtered and sorted", async () => {
+  const read = await readAfter(ProductList, [
+    { ref: "Category", action: "setValue", args: ["Gear"] },
+    { ref: "Sort by", action: "setValue", args: ["Price: low to high"] },
+  ])
+  assert.deepEqual(read, [
+    ["Status", "3 products"],
+    ["Steel Water Bottle", "Gear, $28.00, In stock"],
+    ["Headlamp", "Gear, $35.00, In stock"],
+    ["Camp Stove", "Gear, $74.00, Sold out"],
+  ])
+})
+
+test("the agent can read the statistics and that they were reset", async () => {
+  const read = await readAfter(DashboardTabs, finalActions[0]!.steps)
+  assert.deepEqual(read, [
+    ["Revenue this month", "$0"],
+    ["Active users", "0"],
+    ["Open tickets", "0"],
+    ["Status", "Statistics reset."],
+  ])
+})
+
+for (const { name, Page, steps, status } of [
+  { name: "settings were saved", Page: SettingsForm, steps: [{ ref: "Save settings", action: "press" }], status: "Settings saved." },
+  { name: "message was sent", Page: ContactForm, steps: finalActions[2]!.steps, status: "Thanks, Ada. Your message was sent." },
+  { name: "account was created", Page: SignupWizard, steps: finalActions[1]!.steps, status: "Welcome, Ada. Your account is ready." },
+]) {
+  test(`the agent can read that the ${name}`, async () => {
+    assert.deepEqual(await readAfter(Page, steps), [["Status", status]])
+  })
+}

@@ -181,9 +181,10 @@ test("disconnecting forgets the key", async () => {
     openRouter,
     Effect.gen(function* () {
       const { connection, state } = yield* startLogin(openRouter)
+      assert.deepEqual(yield* SubscriptionRef.get(connection.state), { _tag: "Disconnected" })
       yield* connection.finish(new URLSearchParams({ code: "good-code", state }))
       yield* connection.disconnect()
-      assert.deepEqual(yield* SubscriptionRef.get(connection.state), { _tag: "Disconnected" })
+      assert.deepEqual(yield* SubscriptionRef.get(connection.state), { _tag: "Disconnected", keyStillWorks: true })
     }),
   )
 })

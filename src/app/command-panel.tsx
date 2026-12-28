@@ -32,13 +32,22 @@ export function CommandPanel() {
         <Connect
           connecting={connection._tag === "Connecting"}
           problem={connection._tag === "Disconnected" ? connection.problem : undefined}
+          keyStillWorks={connection._tag === "Disconnected" && connection.keyStillWorks}
         />
       )}
     </div>
   )
 }
 
-function Connect({ connecting, problem }: { connecting: boolean; problem?: string }) {
+function Connect({
+  connecting,
+  problem,
+  keyStillWorks,
+}: {
+  connecting: boolean
+  problem?: string
+  keyStillWorks?: boolean
+}) {
   const pathname = usePathname()
 
   async function connect() {
@@ -60,6 +69,21 @@ function Connect({ connecting, problem }: { connecting: boolean; problem?: strin
       <p role="alert" className="text-destructive empty:hidden">
         {problem}
       </p>
+      {keyStillWorks && (
+        <p role="status">
+          You&apos;re disconnected, but your key still works on OpenRouter until it expires. To stop it now, delete the
+          key named Wayfinder in{" "}
+          <a
+            href="https://openrouter.ai/settings/keys"
+            target="_blank"
+            rel="noreferrer"
+            className="text-primary underline underline-offset-4"
+          >
+            your OpenRouter keys<span className="sr-only"> (opens in a new tab)</span>
+          </a>
+          .
+        </p>
+      )}
       <Button onClick={connect} disabled={connecting}>
         {connecting ? "Connecting…" : "Connect OpenRouter"}
       </Button>

@@ -352,3 +352,38 @@ test("an answer names every model that worked on the command", async () => {
     }).pipe(Effect.provide(layer)),
   )
 })
+
+test("clearing forgets the log and earlier commands, and keeps the Connection", async () => {
+  const { requests, layer } = setup([calls("act", pressProducts), says("Done.")])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      yield* agent.run("go to the products page")
+      yield* agent.clear
+      assert.deepEqual(yield* log, [])
+      assert.equal((yield* SubscriptionRef.get((yield* Connection).state))._tag, "Connected")
+
+      yield* agent.run("say hello")
+      assert.deepEqual((yield* log).map((entry) => entry.text), ["say hello", "Done."])
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.deepEqual(
+    requests.at(-1)?.body.messages.map((message) => message.role),
+    ["system", "user"],
+  )
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)?.body.messages), /go to the products page/)
+})
+
+test("a running command can't be cleared", { timeout: 5000 }, async () => {
+  const { acted, layer } = setup([calls("act", pressProducts)], () => new Promise<never>(() => {}))
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const agent = yield* Agent
+      const fiber = yield* Effect.forkChild(agent.run("go to the products page"))
+      while (acted.length === 0) yield* Effect.sleep("5 millis")
+      yield* agent.clear
+      assert.equal((yield* log)[0]?.text, "go to the products page")
+      yield* Fiber.interrupt(fiber)
+    }).pipe(Effect.provide(layer)),
+  )
+})

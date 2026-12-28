@@ -3,7 +3,7 @@
 import { usePathname } from "next/navigation"
 import { useRef } from "react"
 import type { LogEntry } from "@/ai/agent"
-import { askPerson, disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
+import { askPerson, clearConversation, disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -122,9 +122,14 @@ function Commands() {
           )}
         </div>
       </form>
-      <Button variant="ghost" size="sm" className="self-start" disabled={running} onClick={() => disconnect()}>
-        Disconnect
-      </Button>
+      <div className="flex gap-2">
+        <Button variant="ghost" size="sm" disabled={running} onClick={() => clearConversation()}>
+          Clear conversation
+        </Button>
+        <Button variant="ghost" size="sm" disabled={running} onClick={() => disconnect()}>
+          Disconnect
+        </Button>
+      </div>
       <Question onStop={() => stop.current?.()} />
     </>
   )

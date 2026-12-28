@@ -72,6 +72,13 @@ export const disconnect = () =>
     }),
   )
 
+export const clearConversation = () =>
+  runtime.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).clear
+    }),
+  )
+
 // Returns a function that stops the command.
 export const runCommand = (command: string) => {
   const fiber = runtime.runFork(

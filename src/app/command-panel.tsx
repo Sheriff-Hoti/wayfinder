@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -73,6 +74,15 @@ const speaker: Record<LogEntry["kind"], string> = {
   problem: "Problem: ",
 }
 
+function EntryText({ entry }: { entry: LogEntry }) {
+  return (
+    <>
+      <span className="sr-only">{speaker[entry.kind]}</span>
+      {entry.text}
+    </>
+  )
+}
+
 function Commands() {
   const { running, log } = useAgent()
   const stop = useRef<() => void>(undefined)
@@ -99,8 +109,26 @@ function Commands() {
               entry.kind === "problem" && "text-destructive",
             )}
           >
-            <span className="sr-only">{speaker[entry.kind]}</span>
-            {entry.text}
+            {entry.seen === undefined ? (
+              <EntryText entry={entry} />
+            ) : (
+              <Collapsible>
+                <CollapsibleTrigger>
+                  <EntryText entry={entry} />
+                </CollapsibleTrigger>
+                {/* Off, or the log would read all of it out when it opens. */}
+                <CollapsibleContent aria-live="off">
+                  <pre
+                    tabIndex={0}
+                    role="group"
+                    aria-label="What the agent saw"
+                    className="mt-1 max-h-64 overflow-auto rounded-md bg-muted p-2 wrap-anywhere whitespace-pre-wrap outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+                  >
+                    {entry.seen}
+                  </pre>
+                </CollapsibleContent>
+              </Collapsible>
+            )}
             {entry.models && <span className="block text-xs text-muted-foreground">{entry.models}</span>}
           </li>
         ))}

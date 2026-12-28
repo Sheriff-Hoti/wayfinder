@@ -368,3 +368,35 @@ for (const { name, Page, steps, status } of [
     assert.deepEqual(await readAfter(Page, steps), [["Status", status]])
   })
 }
+
+test("each step expands to what the model received from it", async () => {
+  await open(ContactForm)
+  replies = [
+    { tool: "act", steps: contactDetails },
+    { tool: "snapshot" },
+    { tool: "query", text: "Contact email" },
+    { tool: "act", steps: [{ ref: "No such field", action: "setValue", args: ["x"] }] },
+  ]
+  click("Clear conversation")
+  send("fill it in")
+  await until("every reply is used", () => requests.length === 5)
+  await idle()
+
+  const log = document.querySelector('[role="log"]')!
+  const triggers = [...log.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+  assert.equal(triggers.length, 4)
+  assert.ok(triggers.every((trigger) => trigger.getAttribute("aria-expanded") === "false"))
+  assert.equal(log.querySelector("pre"), null, "collapsed at first")
+
+  for (const trigger of triggers) trigger.click()
+  const seen = await until("the steps open", () => {
+    const found = [...log.querySelectorAll("pre")]
+    return found.length === 4 && found.map((el) => el.textContent!)
+  })
+  assert.deepEqual(seen.map((text) => JSON.parse(text)), toolResults().map((content) => JSON.parse(content)))
+  for (const text of seen.slice(0, 3)) {
+    assert.match(text, /\[redacted\]/)
+    assert.doesNotMatch(text, /ada@example\.com/)
+  }
+  assert.match(seen[3]!, /No component/)
+})

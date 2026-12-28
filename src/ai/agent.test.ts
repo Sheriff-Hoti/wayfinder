@@ -403,3 +403,17 @@ test("the last request asks for an answer instead of another tool call", async (
   )
   assert.equal(requests.length, 8)
 })
+
+test("a step the page can't take shows the error the model received", async () => {
+  const { requests, layer } = setup([calls("act", pressProducts), says("I couldn't.")], () =>
+    Promise.reject(new Error("Page is gone")),
+  )
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("go to the products page")
+      const step = (yield* log).find((entry) => entry.kind === "step")
+      assert.deepEqual(JSON.parse(step?.seen ?? ""), { error: "Error: Page is gone" })
+      assert.deepEqual(JSON.parse(String(requests[1]?.body.messages.at(-1)?.content)), JSON.parse(step?.seen ?? ""))
+    }).pipe(Effect.provide(layer)),
+  )
+})

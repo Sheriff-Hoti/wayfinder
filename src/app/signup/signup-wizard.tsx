@@ -87,7 +87,7 @@ export function SignupWizard() {
                 <Input autoComplete="name" required defaultValue={values.name} />
                 <FieldError match="valueMissing">Enter your name.</FieldError>
               </Field>
-              <Field name="email">
+              <Field name="email" data-agent-secret>
                 <FieldLabel>Email</FieldLabel>
                 <Input type="email" autoComplete="email" required defaultValue={values.email} />
                 <FieldError match="valueMissing">Enter your email address.</FieldError>

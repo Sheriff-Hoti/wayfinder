@@ -1,7 +1,7 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat"
 import { agentTools, type createAgent } from "@ui-sdk/core/agent"
-import { Context, Effect, Layer, Option, type Redacted, Schedule, Schema, SubscriptionRef } from "effect"
-import { type AiError, Chat, Tool, Toolkit } from "effect/ai"
+import { Context, Effect, Layer, Option, type Redacted, Ref, Schedule, Schema, SubscriptionRef } from "effect"
+import { type AiError, Chat, Prompt, Tool, Toolkit } from "effect/ai"
 import { HttpClient, HttpClientError, type HttpClientResponse } from "effect/http"
 import { Connection, openRouterApi } from "./connection.ts"
 
@@ -143,6 +143,8 @@ export class Agent extends Context.Service<
     readonly state: SubscriptionRef.SubscriptionRef<AgentState>
     // Interrupt it to stop the command.
     run(command: string): Effect.Effect<void>
+    // Forgets the log and every earlier command. Does nothing while a command is running.
+    readonly clear: Effect.Effect<void>
   }
 >()("wayfinder/ai/Agent") {
   static readonly layer = Layer.effect(
@@ -151,7 +153,8 @@ export class Agent extends Context.Service<
       const connection = yield* Connection
       const page = yield* Page
       const http = yield* HttpClient.HttpClient
-      const chat = yield* Chat.fromPrompt([{ role: "system", content: system }])
+      const instructions = Prompt.make([{ role: "system", content: system }])
+      const chat = yield* Chat.fromPrompt(instructions)
       const state = yield* SubscriptionRef.make<AgentState>({ running: false, log: [] })
 
       const add = (kind: LogEntry["kind"], text: string, models?: string) =>
@@ -229,7 +232,13 @@ export class Agent extends Context.Service<
         )
       })
 
-      return Agent.of({ state, run })
+      const clear = Effect.gen(function* () {
+        if ((yield* SubscriptionRef.get(state)).running) return
+        yield* Ref.set(chat.history, instructions)
+        yield* SubscriptionRef.update(state, (current) => ({ ...current, log: [] }))
+      })
+
+      return Agent.of({ state, run, clear })
     }),
   )
 }

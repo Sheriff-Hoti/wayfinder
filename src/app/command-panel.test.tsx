@@ -302,3 +302,20 @@ test("the agent can't read the email on sign-up's review step", async () => {
   assert.match(results[1]!, /Create account/)
   for (const result of results) assert.doesNotMatch(result, /ada@example\.com/)
 })
+
+test("the person can clear the conversation, but not while a command is running", async () => {
+  await open(ContactForm)
+  replies = [{ tool: "act", steps: [...contactDetails, { ref: "Send message", action: "press" }] }]
+  send("send it")
+  const dialog = await until("the question", question)
+  assert.equal(button("Clear conversation")?.disabled, true)
+  click("Refuse", dialog)
+  await idle()
+
+  click("Clear conversation")
+  await until("the log empties", () => !document.querySelector('[role="log"]')?.textContent)
+  assert.ok(button("Disconnect"), "still connected")
+  send("say hello")
+  await until("the answer", () => document.querySelector('[role="log"]')?.textContent?.includes("Done."))
+  assert.doesNotMatch(requests.at(-1)!, /send it/)
+})

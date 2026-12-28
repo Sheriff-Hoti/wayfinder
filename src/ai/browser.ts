@@ -79,14 +79,16 @@ export const clearConversation = () =>
     }),
   )
 
-// Returns a function that stops the command.
+let running: Fiber.Fiber<void> | undefined
+
 export const runCommand = (command: string) => {
-  const fiber = runtime.runFork(
+  running = runtime.runFork(
     Effect.gen(function* () {
       yield* (yield* Agent).run(command)
     }),
   )
-  return () => {
-    Effect.runFork(Fiber.interrupt(fiber))
-  }
+}
+
+export const stopCommand = () => {
+  if (running) Effect.runFork(Fiber.interrupt(running))
 }

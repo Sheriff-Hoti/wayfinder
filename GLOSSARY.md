@@ -15,3 +15,7 @@ _Avoid_: Prompt, message, query, request
 **Redacted field**:
 A form field the agent can fill in but whose value it cannot read back.
 _Avoid_: Hidden field, secret field, masked field
+
+**Command panel**:
+The part of Wayfinder where a person sets up their Connection, gives Commands and follows what the agent does.
+_Avoid_: Chat, sidebar, drawer, assistant

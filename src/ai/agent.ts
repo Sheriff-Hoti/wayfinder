@@ -23,6 +23,8 @@ export type LogEntry = {
   readonly kind: "command" | "step" | "answer" | "problem"
   readonly text: string
   readonly models?: string
+  // What the model received from a step, as indented JSON.
+  readonly seen?: string
 }
 export type AgentState = { readonly running: boolean; readonly log: ReadonlyArray<LogEntry> }
 
@@ -158,10 +160,10 @@ export class Agent extends Context.Service<
       const chat = yield* Chat.fromPrompt(instructions)
       const state = yield* SubscriptionRef.make<AgentState>({ running: false, log: [] })
 
-      const add = (kind: LogEntry["kind"], text: string, models?: string) =>
+      const add = (kind: LogEntry["kind"], text: string, more?: Pick<LogEntry, "models" | "seen">) =>
         SubscriptionRef.update(state, (current) => ({
           ...current,
-          log: [...current.log, { id: current.log.length, kind, text, models }],
+          log: [...current.log, { id: current.log.length, kind, text, ...more }],
         }))
 
       // A call the page can't take goes back to the model as an error it can correct.
@@ -170,16 +172,18 @@ export class Agent extends Context.Service<
           Effect.catch((error) => Effect.succeed(error)),
         )
 
+      const addStep = (text: string, result: unknown) => add("step", text, { seen: JSON.stringify(result, null, 2) })
+
       const tools = toolkit.toLayer({
-        snapshot: () => Effect.andThen(add("step", "Looked at the page"), attempt(async () => page.snapshot())),
+        snapshot: () =>
+          attempt(async () => page.snapshot()).pipe(Effect.tap((result) => addStep("Looked at the page", result))),
         query: (input: unknown) =>
-          Effect.andThen(
-            add("step", "Searched the page"),
-            attempt(async () => page.query(input as Parameters<typeof page.query>[0])),
+          attempt(async () => page.query(input as Parameters<typeof page.query>[0])).pipe(
+            Effect.tap((result) => addStep("Searched the page", result)),
           ),
         act: (input: unknown) =>
           attempt(async (signal) => page.act(input as Parameters<typeof page.act>[0], { signal })).pipe(
-            Effect.tap((result) => add("step", describeAct(input, result))),
+            Effect.tap((result) => addStep(describeAct(input, result), result)),
           ),
       })
 
@@ -209,7 +213,7 @@ export class Agent extends Context.Service<
           )
           for (const part of reply.content) if (part.type === "response-metadata" && part.modelId) used.add(part.modelId)
           const text = reply.text.trim()
-          if (text) yield* add("answer", text, [...used].join(", then "))
+          if (text) yield* add("answer", text, { models: [...used].join(", then ") })
           if (reply.toolCalls.length > 0) continue
           if (text && reply.finishReason === "stop") return
           return yield* new ModelMistake({ message: "The model's reply broke off. Try again." })

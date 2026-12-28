@@ -37,13 +37,22 @@ const calls = (name: string, args: object | string, content: string | null = nul
 const pressProducts = { steps: [{ ref: "Products", action: "press" }] }
 
 // Runs the agent against a model that gives these replies in order, repeating the last one.
-const setup = (replies: Array<Reply>, act: Page["Service"]["act"] = async () => ({ ok: true, appeared: [], values: {}, steps: [] })) => {
+const setup = (
+  replies: Array<Reply>,
+  act: Page["Service"]["act"] = async () => ({ ok: true, appeared: [], values: {}, steps: [] }),
+  // By default OpenRouter doesn't say how many free requests are left.
+  keyInfo: () => Response = () => new Response(null, { status: 500 }),
+) => {
   const requests: Array<{ body: Body; authorization: string | undefined }> = []
   const acted: Array<unknown> = []
   const http = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request, url) =>
       Effect.sync(() => {
+        if (url.href === "https://openrouter.ai/api/v1/key") {
+          assert.equal(request.headers.authorization, "Bearer sk-test")
+          return HttpClientResponse.fromWeb(request, keyInfo())
+        }
         assert.equal(url.href, "https://openrouter.ai/api/v1/chat/completions")
         const body = request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : {}
         const reply = replies[Math.min(requests.length, replies.length - 1)]!
@@ -162,8 +171,8 @@ test("any other failure is explained and keeps the Connection", async () => {
       yield* agent.run("go to the products page")
       const last = (yield* log).at(-1)
       assert.equal(last?.kind, "problem")
-      assert.match(last?.text ?? "", /used up your free requests/)
-      assert.match(last?.text ?? "", /free-models-per-day/)
+      // The day and time depend on the time zone.
+      assert.match(last?.text ?? "", /^You've used up your free requests for now\. You get more on \w+day.* [AP]M\.$/)
       assert.equal((yield* SubscriptionRef.get(agent.state)).running, false)
       assert.equal((yield* SubscriptionRef.get((yield* Connection).state))._tag, "Connected")
     }).pipe(Effect.provide(layer)),
@@ -417,3 +426,45 @@ test("a step the page can't take shows the error the model received", async () =
     }).pipe(Effect.provide(layer)),
   )
 })
+
+const freeRequestsLeft = Effect.gen(function* () {
+  return (yield* SubscriptionRef.get((yield* Agent).state)).freeRequestsLeft
+})
+
+test("the free requests left are counted once connected and after each command", { timeout: 5000 }, async () => {
+  let remaining = 50
+  const { layer } = setup(
+    [
+      () => {
+        remaining--
+        return completion({ role: "assistant", content: "Done." }, "stop")
+      },
+    ],
+    undefined,
+    () => Response.json({ data: { free_model_daily_requests: { used: 50 - remaining, limit: 50, remaining } } }),
+  )
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      while ((yield* freeRequestsLeft) !== 50) yield* Effect.sleep("5 millis")
+      yield* (yield* Agent).run("say hello")
+      while ((yield* freeRequestsLeft) !== 49) yield* Effect.sleep("5 millis")
+    }).pipe(Effect.provide(layer)),
+  )
+})
+
+for (const [name, keyInfo] of [
+  ["fails", () => new Response(null, { status: 500 })],
+  ["doesn't have the count", () => Response.json({ data: { label: "Wayfinder" } })],
+] as const) {
+  test(`a command still works when OpenRouter's answer about the key ${name}`, async () => {
+    const { layer } = setup([says("Done.")], undefined, keyInfo)
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* (yield* Agent).run("say hello")
+        yield* Effect.sleep("20 millis")
+        assert.equal((yield* log).at(-1)?.text, "Done.")
+        assert.equal(yield* freeRequestsLeft, undefined)
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+}

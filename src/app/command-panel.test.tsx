@@ -46,9 +46,13 @@ type Reply = { tool: "act"; steps: Array<Step> } | { tool: "snapshot" } | { tool
 let replies: Array<Reply> = []
 // What the model was sent, one entry per request.
 let requests: Array<string> = []
+let freeRequestsLeft = 50
 globalThis.fetch = async (input, init) => {
   const url = String(input instanceof Request ? input.url : input)
   if (url.endsWith("/auth/keys")) return Response.json({ key: "sk-test" })
+  if (url.endsWith("/api/v1/key")) {
+    return Response.json({ data: { free_model_daily_requests: { used: 0, limit: 50, remaining: freeRequestsLeft } } })
+  }
   assert.equal(url, "https://openrouter.ai/api/v1/chat/completions")
   const { messages } = JSON.parse(await new Response(init?.body).text())
   requests.push(JSON.stringify(messages))
@@ -399,6 +403,20 @@ test("each step expands to what the model received from it", async () => {
     assert.doesNotMatch(text, /ada@example\.com/)
   }
   assert.match(seen[3]!, /No component/)
+})
+
+test("the panel shows the free requests left, and says when there are none", async () => {
+  await open(ContactForm)
+  const panel = document.querySelector("aside")!
+  for (const [left, text] of [
+    [7, "7 free requests left today."],
+    [1, "1 free request left today."],
+    [0, "You have no free requests left today."],
+  ] as const) {
+    freeRequestsLeft = left
+    send("say hello")
+    await until(text, () => panel.textContent?.includes(text))
+  }
 })
 
 // Last, because a visit can connect only once.

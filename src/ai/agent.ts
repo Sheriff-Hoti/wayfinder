@@ -1,15 +1,15 @@
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat"
 import { agentTools, type createAgent } from "@ui-sdk/core/agent"
-import { Context, Effect, Layer, Option, type Redacted, Ref, Schedule, Schema, SubscriptionRef } from "effect"
+import { Context, Effect, Layer, Option, type Redacted, Ref, Schedule, Schema, Stream, SubscriptionRef } from "effect"
 import { type AiError, Chat, Prompt, Tool, Toolkit } from "effect/ai"
-import { HttpClient, HttpClientError, type HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Connection, openRouterApi } from "./connection.ts"
 
 // Free models are often busy, so OpenRouter tries these in order. Each has a different provider.
 const model = "z-ai/glm-5.3:free"
 const fallbacks = ["nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"]
 // One command may use at most this many of the person's free daily requests.
-const maxRequests = 8
+export const maxRequests = 8
 
 const system = `You operate the Wayfinder website for the person using it, through the tools you are given.
 Open a page by pressing its link in the main navigation, by name.
@@ -26,7 +26,16 @@ export type LogEntry = {
   // What the model received from a step, as indented JSON.
   readonly seen?: string
 }
-export type AgentState = { readonly running: boolean; readonly log: ReadonlyArray<LogEntry> }
+export type AgentState = {
+  readonly running: boolean
+  readonly log: ReadonlyArray<LogEntry>
+  // Free requests the person's OpenRouter account has left today. Missing when OpenRouter didn't say.
+  readonly freeRequestsLeft?: number
+}
+
+const KeyInfo = Schema.Struct({
+  data: Schema.Struct({ free_model_daily_requests: Schema.Struct({ remaining: Schema.Int }) }),
+})
 
 // ui-sdk's bridge to the components on the page.
 export class Page extends Context.Service<
@@ -121,6 +130,14 @@ const unavailable = (reason: Reason) =>
   })
 const mistake = (reason: Reason) => new ModelMistake({ message: `The model made a mistake. ${reason.message}` })
 
+const limitReached = (reset: unknown) => {
+  const time = new Date(Number(reset))
+  const when = Number.isNaN(time.getTime())
+    ? ""
+    : ` You get more on ${time.toLocaleString("en-US", { weekday: "long", hour: "numeric", minute: "2-digit" })}.`
+  return new FreeLimitReached({ message: `You've used up your free requests for now.${when}` })
+}
+
 // Turns the provider's many error reasons into the few this app tells apart.
 const nameErrors = <A, R>(effect: Effect.Effect<A, AiError.AiError, R>) =>
   Effect.catchReasons(
@@ -129,10 +146,10 @@ const nameErrors = <A, R>(effect: Effect.Effect<A, AiError.AiError, R>) =>
     {
       AuthenticationError: (reason) => (reason.kind === "InvalidKey" ? new KeyRejected() : unavailable(reason)),
       RateLimitError: (reason) => {
+        const reset = reason.http?.response?.headers["x-ratelimit-reset"]
+        if (reset) return limitReached(reset)
         const detail = Option.getOrElse(explanation(reason), () => reason.message)
-        return reason.http?.response?.headers["x-ratelimit-reset"]
-          ? new FreeLimitReached({ message: `You've used up your free requests for now. ${detail}` })
-          : new ModelUnavailable({ message: `All the free models are busy right now. Try again in a minute. ${detail}` })
+        return new ModelUnavailable({ message: `All the free models are busy right now. Try again in a minute. ${detail}` })
       },
       ToolNotFoundError: mistake,
       ToolParameterValidationError: mistake,
@@ -199,6 +216,26 @@ export class Agent extends Context.Service<
           Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         )
 
+      const countFreeRequests = Effect.gen(function* () {
+        const current = yield* SubscriptionRef.get(connection.state)
+        if (current._tag !== "Connected") return
+        const info = yield* HttpClientRequest.get(`${openRouterApi}/key`).pipe(
+          HttpClientRequest.bearerToken(current.key),
+          HttpClient.filterStatusOk(http).execute,
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(KeyInfo)),
+          Effect.timeout("10 seconds"),
+          // Only a nicety: commands work without it.
+          Effect.option,
+        )
+        const freeRequestsLeft = Option.getOrUndefined(info)?.data.free_model_daily_requests.remaining
+        yield* SubscriptionRef.update(state, (current) => ({ ...current, freeRequestsLeft }))
+      })
+      yield* SubscriptionRef.changes(connection.state).pipe(
+        Stream.runForEach(() => countFreeRequests),
+        Effect.forkScoped,
+      )
+      const scope = yield* Effect.scope
+
       const operate = Effect.fnUntraced(function* (command: string) {
         const used = new Set<string>()
         for (let request = 0; request < maxRequests; request++) {
@@ -241,6 +278,8 @@ export class Agent extends Context.Service<
           Effect.catchDefect((defect) => add("problem", `Something went wrong. ${defect}`)),
           Effect.onInterrupt(() => add("problem", "Stopped.")),
           Effect.ensuring(SubscriptionRef.update(state, (current) => ({ ...current, running: false }))),
+          // In the background, so the person can already send the next command. A stopped command used requests too.
+          Effect.ensuring(Effect.forkIn(countFreeRequests, scope)),
         )
       })
 

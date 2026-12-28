@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Readout } from "@/components/ui/readout"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { contactSubjects } from "@/data/contact"
@@ -59,9 +60,13 @@ export function ContactForm() {
             Send message
           </Button>
         </div>
-        <p role="status" className="text-sm">
-          {sentTo && `Thanks, ${sentTo}. Your message was sent.`}
-        </p>
+        <Readout
+          role="status"
+          aria-label="Status"
+          value={sentTo ? `Thanks, ${sentTo}. Your message was sent.` : ""}
+          render={<p />}
+          className="text-sm"
+        />
       </FieldGroup>
     </form>
   )

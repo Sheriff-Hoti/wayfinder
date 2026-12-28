@@ -10,6 +10,7 @@ type Body = {
   model: string
   models: Array<string>
   messages: Array<{ role: string; content: unknown; tool_calls?: unknown }>
+  tool_choice?: string
   tools: Array<{ function: { name: string; strict?: boolean } }>
 }
 type Reply = (body: Body) => Response
@@ -386,4 +387,19 @@ test("a running command can't be cleared", { timeout: 5000 }, async () => {
       yield* Fiber.interrupt(fiber)
     }).pipe(Effect.provide(layer)),
   )
+})
+
+test("the last request asks for an answer instead of another tool call", async () => {
+  const { requests, layer } = setup([
+    (body) => (body.tool_choice === "none" ? says("I couldn't find it.") : calls("snapshot", {}))(body),
+  ])
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* (yield* Agent).run("find the cheapest product")
+      const last = (yield* log).at(-1)
+      assert.equal(last?.kind, "answer")
+      assert.equal(last?.text, "I couldn't find it.")
+    }).pipe(Effect.provide(layer)),
+  )
+  assert.equal(requests.length, 8)
 })

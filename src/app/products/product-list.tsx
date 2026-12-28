@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Readout } from "@/components/ui/readout"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { categories, filterProducts, products, sortOptions, type Sort } from "@/data/products"
 
@@ -62,14 +63,23 @@ export function ProductList() {
         <FieldLabel className="font-normal">In stock only</FieldLabel>
       </Field>
 
-      <p role="status" className="text-sm text-muted-foreground">
-        {shown.length === 1 ? "1 product" : `${shown.length} products`}
-      </p>
+      <Readout
+        role="status"
+        aria-label="Status"
+        value={shown.length === 1 ? "1 product" : `${shown.length} products`}
+        render={<p />}
+        className="text-sm text-muted-foreground"
+      />
       {shown.length > 0 && (
         <ul className="grid gap-4 sm:grid-cols-2">
           {shown.map((product) => (
             <li key={product.id}>
-              <Card size="sm" className="h-full">
+              <Readout
+                role="group"
+                aria-label={product.name}
+                value={[product.category, price.format(product.price), product.inStock ? "In stock" : "Sold out"].join(", ")}
+                render={<Card size="sm" className="h-full" />}
+              >
                 <CardHeader>
                   <CardDescription className="text-xs font-medium tracking-wide uppercase">
                     {product.category}
@@ -82,7 +92,7 @@ export function ProductList() {
                     {product.inStock ? "In stock" : "Sold out"}
                   </span>
                 </CardContent>
-              </Card>
+              </Readout>
             </li>
           ))}
         </ul>

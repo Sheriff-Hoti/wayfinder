@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Readout } from "@/components/ui/readout"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { activity, faqs, stats } from "@/data/dashboard"
 
@@ -36,18 +37,19 @@ export function DashboardTabs() {
 
       <TabsContent value="overview" className="flex flex-col gap-6 pt-6">
         <ul className="grid gap-4 sm:grid-cols-3">
-          {stats.map((stat) => (
-            <li key={stat.label}>
-              <Card size="sm">
-                <CardHeader>
-                  <CardDescription>{stat.label}</CardDescription>
-                  <CardTitle className="text-2xl font-semibold">
-                    {formats[stat.format].format(reset ? 0 : stat.value)}
-                  </CardTitle>
-                </CardHeader>
-              </Card>
-            </li>
-          ))}
+          {stats.map((stat) => {
+            const value = formats[stat.format].format(reset ? 0 : stat.value)
+            return (
+              <li key={stat.label}>
+                <Readout role="group" aria-label={stat.label} value={value} render={<Card size="sm" />}>
+                  <CardHeader>
+                    <CardDescription>{stat.label}</CardDescription>
+                    <CardTitle className="text-2xl font-semibold">{value}</CardTitle>
+                  </CardHeader>
+                </Readout>
+              </li>
+            )
+          })}
         </ul>
         <div className="flex items-center gap-4">
           <AlertDialog>
@@ -72,9 +74,13 @@ export function DashboardTabs() {
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
-          <p role="status" className="text-sm text-muted-foreground">
-            {reset && "Statistics reset."}
-          </p>
+          <Readout
+            role="status"
+            aria-label="Status"
+            value={reset ? "Statistics reset." : ""}
+            render={<p />}
+            className="text-sm text-muted-foreground"
+          />
         </div>
       </TabsContent>
 

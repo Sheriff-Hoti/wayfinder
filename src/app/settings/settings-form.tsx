@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Readout } from "@/components/ui/readout"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { emailFrequencies, languages } from "@/data/settings"
@@ -87,9 +88,13 @@ export function SettingsForm() {
         <div>
           <Button type="submit">Save settings</Button>
         </div>
-        <p role="status" className="text-sm">
-          {saved && "Settings saved."}
-        </p>
+        <Readout
+          role="status"
+          aria-label="Status"
+          value={saved ? "Settings saved." : ""}
+          render={<p />}
+          className="text-sm"
+        />
       </FieldGroup>
     </form>
   )

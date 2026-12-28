@@ -19,6 +19,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import { commandInput } from "./command-input"
 
 export function CommandPanel() {
   const connection = useConnection()
@@ -160,7 +161,7 @@ function Commands() {
       <form onSubmit={send} className="flex flex-col gap-3">
         <Field name="command">
           <FieldLabel>Command</FieldLabel>
-          <Input placeholder="Go to the products page" autoComplete="off" required />
+          <Input controller={commandInput} placeholder="Go to the products page" autoComplete="off" required />
           <FieldError match="valueMissing">Type a command.</FieldError>
         </Field>
         <div className="flex gap-2">

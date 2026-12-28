@@ -83,6 +83,7 @@ const { createRoot } = await import("react-dom/client")
 const { finishConnecting } = await import("@/ai/browser")
 const { CommandPanel } = await import("./command-panel")
 const { ContactForm } = await import("./contact/contact-form")
+const { default: Home } = await import("./page")
 const { DashboardTabs } = await import("./dashboard/dashboard-tabs")
 const { ProductList } = await import("./products/product-list")
 const { SettingsForm } = await import("./settings/settings-form")
@@ -419,13 +420,29 @@ test("the panel shows the free requests left, and says when there are none", asy
   }
 })
 
+test("an example on the home page fills in the command, and sending clears it", async () => {
+  await open(Home)
+  click("Reset the dashboard statistics")
+  const input = document.querySelector<HTMLInputElement>('input[name="command"]')!
+  await until("the command is filled in", () => input.value === "Reset the dashboard statistics")
+  assert.equal(document.activeElement, input)
+  assert.equal(requests.length, 0, "the person sends it")
+
+  input.form!.requestSubmit()
+  await until("the request", () => requests.length === 1)
+  assert.match(requests[0]!, /Reset the dashboard statistics/)
+  await until("the input clears", () => input.value === "")
+})
+
 // Last, because a visit can connect only once.
 test("disconnecting says the key still works and links to where to delete it", async () => {
-  await open(ContactForm)
+  await open(Home)
   const link = () => document.querySelector<HTMLAnchorElement>('a[href="https://openrouter.ai/settings/keys"]')
   assert.equal(link(), null)
   click("Disconnect")
   await until("the link", link)
   assert.match(link()!.closest("p")?.textContent ?? "", /still works on OpenRouter/)
   assert.ok(button("Connect OpenRouter"))
+  // Without the input there is nothing to fill in, and nothing breaks.
+  click("Reset the dashboard statistics")
 })

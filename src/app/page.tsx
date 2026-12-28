@@ -1,6 +1,7 @@
 import Link from "next/link"
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { demos } from "@/data/demos"
+import { ExampleCommands } from "./example-commands"
 
 export default function Home() {
   return (
@@ -27,6 +28,7 @@ export default function Home() {
           </li>
         ))}
       </ul>
+      <ExampleCommands />
     </div>
   )
 }

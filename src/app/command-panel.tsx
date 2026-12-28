@@ -1,9 +1,20 @@
 "use client"
 
+import { Drawer, DrawerClose, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/react/drawer"
+import { ChevronUpIcon, XIcon } from "lucide-react"
 import { usePathname } from "next/navigation"
-import { useRef } from "react"
-import { type LogEntry, maxRequests } from "@/ai/agent"
-import { askPerson, clearConversation, disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
+import { useState, useSyncExternalStore } from "react"
+import { type AgentState, type LogEntry, maxRequests } from "@/ai/agent"
+import {
+  askPerson,
+  clearConversation,
+  disconnect,
+  runCommand,
+  startConnecting,
+  stopCommand,
+  useAgent,
+  useConnection,
+} from "@/ai/browser"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,29 +25,113 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
-import { commandInput } from "./command-input"
+import { commandDrawer, commandInput } from "./command-input"
+
+// Tailwind's lg.
+const wideQuery = "(min-width: 64rem)"
+const onWidthChange = (listener: () => void) => {
+  const query = window.matchMedia(wideQuery)
+  query.addEventListener("change", listener)
+  return () => query.removeEventListener("change", listener)
+}
+const useIsWide = () =>
+  useSyncExternalStore(
+    onWidthChange,
+    () => window.matchMedia(wideQuery).matches,
+    () => true,
+  )
 
 export function CommandPanel() {
+  const wide = useIsWide()
   const connection = useConnection()
+  const agent = useAgent()
+  const connected = connection._tag === "Connected"
+  const problem = connection._tag === "Disconnected" ? connection.problem : undefined
+
+  const content = connected ? (
+    <Commands {...agent} />
+  ) : (
+    <Connect
+      connecting={connection._tag === "Connecting"}
+      problem={problem}
+      keyStillWorks={connection._tag === "Disconnected" && connection.keyStillWorks}
+    />
+  )
 
   return (
-    <div className="flex flex-col gap-4">
-      <h2 className="font-heading font-semibold">Command panel</h2>
-      {connection._tag === "Connected" ? (
-        <Commands />
+    <>
+      {wide ? (
+        // Prerendered on every screen, so CSS hides it until a small one switches to the bar.
+        <div className="hidden flex-col gap-4 lg:flex">
+          <h2 className="font-heading font-semibold">Command panel</h2>
+          {content}
+        </div>
       ) : (
-        <Connect
-          connecting={connection._tag === "Connecting"}
-          problem={connection._tag === "Disconnected" ? connection.problem : undefined}
-          keyStillWorks={connection._tag === "Disconnected" && connection.keyStillWorks}
-        />
+        <SmallPanel running={agent.running} news={connected ? latest(agent) : problem}>
+          {content}
+        </SmallPanel>
       )}
-    </div>
+      {connected && <Question />}
+    </>
+  )
+}
+
+function latest({ log }: AgentState) {
+  const entry = log.at(-1)
+  return entry && (entry.kind === "command" ? "Working…" : <EntryText entry={entry} />)
+}
+
+function SmallPanel({ running, news, children }: { running: boolean; news?: React.ReactNode; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+
+  return (
+    // Never modal: the agent can't operate a page that is blocked.
+    // On touch screens, the default driver would cover the page and take its taps.
+    <Drawer controller={commandDrawer} open={open} onOpenChange={setOpen} modal={false} driver="pointer">
+      <div className="flex items-center gap-2">
+        <DrawerTrigger className={cn(buttonVariants({ variant: "ghost", size: "lg" }), "min-w-0 flex-1 justify-between")}>
+          <span className="truncate">
+            <span className={news ? "sr-only" : undefined}>Command panel</span>
+            {news && <span className="sr-only">. </span>}
+            {/* For the same reason as in the log. */}
+            <span data-agent-hidden>{news}</span>
+          </span>
+          <ChevronUpIcon aria-hidden="true" />
+        </DrawerTrigger>
+        {running && (
+          <Button variant="outline" size="lg" onClick={stopCommand}>
+            Stop
+          </Button>
+        )}
+      </div>
+      {/* The log reads itself out while the panel is expanded. */}
+      <p role="status" className="sr-only">
+        {!open && news}
+      </p>
+      <DrawerContent
+        keepMounted
+        initialFocus={() =>
+          commandDrawer.getPayload() === "focus-input" ? document.querySelector<HTMLElement>("[name=command]") : null
+        }
+        className="flex max-h-[70dvh] w-full flex-col rounded-t-2xl border-t bg-popover text-popover-foreground shadow-xl outline-none"
+      >
+        <div className="flex items-center justify-between px-4 pt-3 pb-2">
+          <DrawerTitle className="font-heading font-semibold">Command panel</DrawerTitle>
+          <DrawerClose aria-label="Collapse" className={buttonVariants({ variant: "ghost", size: "icon-lg" })}>
+            <XIcon aria-hidden="true" />
+          </DrawerClose>
+        </div>
+        {/* Reversed, so a long conversation opens at its end. */}
+        <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-4 pb-4">
+          <div className="flex flex-col gap-4">{children}</div>
+        </div>
+      </DrawerContent>
+    </Drawer>
   )
 }
 
@@ -108,17 +203,15 @@ function EntryText({ entry }: { entry: LogEntry }) {
   )
 }
 
-function Commands() {
-  const { running, log, freeRequestsLeft } = useAgent()
-  const stop = useRef<() => void>(undefined)
-
+function Commands({ running, log, freeRequestsLeft }: AgentState) {
   function send(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     const text = String(new FormData(form).get("command")).trim()
     if (!text || running) return
     form.reset()
-    stop.current = runCommand(text)
+    runCommand(text)
+    commandDrawer.close()
   }
 
   return (
@@ -139,7 +232,10 @@ function Commands() {
             ) : (
               <Collapsible>
                 <CollapsibleTrigger>
-                  <EntryText entry={entry} />
+                  {/* Or the agent could take a name in here to mean this button, which it may not press. */}
+                  <span data-agent-hidden>
+                    <EntryText entry={entry} />
+                  </span>
                 </CollapsibleTrigger>
                 {/* Off, or the log would read all of it out when it opens. */}
                 <CollapsibleContent aria-live="off">
@@ -169,7 +265,7 @@ function Commands() {
             {running ? "Working…" : "Send"}
           </Button>
           {running && (
-            <Button variant="outline" onClick={() => stop.current?.()}>
+            <Button variant="outline" onClick={stopCommand}>
               Stop
             </Button>
           )}
@@ -190,15 +286,13 @@ function Commands() {
           Disconnect
         </Button>
       </div>
-      <Question onStop={() => stop.current?.()} />
     </>
   )
 }
 
-function Question({ onStop }: { onStop: () => void }) {
+function Question() {
   return (
-    // In the body, because the panel is hidden on narrow windows and the question must not be.
-    <AlertDialog controller={askPerson.controller} container={document.body}>
+    <AlertDialog controller={askPerson.controller}>
       <AlertDialogContent data-agent-hidden>
         {({ payload }) => (
           <>
@@ -208,7 +302,7 @@ function Question({ onStop }: { onStop: () => void }) {
             </AlertDialogHeader>
             <AlertDialogFooter>
               {/* The dialog covers the panel's own Stop button. */}
-              <Button variant="ghost" onClick={onStop}>
+              <Button variant="ghost" onClick={stopCommand}>
                 Stop
               </Button>
               <AlertDialogCancel>Refuse</AlertDialogCancel>

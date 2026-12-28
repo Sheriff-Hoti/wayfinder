@@ -36,6 +36,21 @@ Object.assign(globalThis, {
     disconnect() {}
   },
 })
+// The window's width, as far as the page can tell. Tailwind's own styles don't load here.
+let wide = true
+const widthListeners = new Set<() => void>()
+const setWide = (next: boolean) => {
+  wide = next
+  for (const listener of widthListeners) listener()
+}
+window.matchMedia = (query: string) =>
+  ({
+    get matches() {
+      return query === "(min-width: 64rem)" && wide
+    },
+    addEventListener: (_: string, listener: () => void) => widthListeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => widthListeners.delete(listener),
+  }) as unknown as MediaQueryList
 const style = window.document.createElement("style")
 style.textContent = "[popover] { display: block !important }"
 window.document.head.append(style)
@@ -88,6 +103,7 @@ const { DashboardTabs } = await import("./dashboard/dashboard-tabs")
 const { ProductList } = await import("./products/product-list")
 const { SettingsForm } = await import("./settings/settings-form")
 const { SignupWizard } = await import("./signup/signup-wizard")
+const { SiteNav } = await import("./site-nav")
 
 const until = async <T,>(what: string, check: () => T | undefined | null | false): Promise<T> => {
   for (let tries = 0; tries < 400; tries++) {
@@ -136,6 +152,7 @@ before(async () => {
   await finishConnecting(new URLSearchParams({ code: "c", state: "s" }))
 })
 beforeEach(() => {
+  setWide(true)
   replies = []
   requests = []
   const container = document.body.appendChild(document.createElement("div"))
@@ -432,6 +449,119 @@ test("an example on the home page fills in the command, and sending clears it", 
   await until("the request", () => requests.length === 1)
   assert.match(requests[0]!, /Reset the dashboard statistics/)
   await until("the input clears", () => input.value === "")
+})
+
+const bar = () => document.querySelector<HTMLButtonElement>('aside [data-slot="drawer-trigger"]')!
+const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+const expanded = () => bar().getAttribute("aria-expanded") === "true"
+const openSmall = async (Page: ComponentType) => {
+  setWide(false)
+  await open(Page)
+  click("Clear conversation")
+  await until("the bar is idle", () => bar().textContent === "Command panel")
+}
+const fillIn: Reply = { tool: "act", steps: contactDetails }
+
+test("on a small screen, sending shrinks the panel to a bar that ends up showing the answer", async () => {
+  await openSmall(ContactForm)
+  assert.equal(expanded(), false, "collapsed at first")
+  bar().click()
+  await until("the panel expands", expanded)
+  assert.equal(sheet().getAttribute("aria-modal"), null, "the page stays usable")
+
+  replies = [fillIn, "Filled it in."]
+  send("fill it in")
+  await until("the panel shrinks", () => !expanded())
+  await until("the answer", () => bar().textContent?.includes("Filled it in."))
+  await idle()
+  assert.equal(expanded(), false, "it waits for a tap")
+  assert.equal(document.activeElement, bar())
+  assert.match(document.querySelector('aside [role="status"]')?.textContent ?? "", /Agent: Filled it in\./)
+  assert.equal(document.querySelector<HTMLInputElement>('input[name="email"]')!.value, "ada@example.com")
+})
+
+test("on a small screen, the agent keeps working while the panel is expanded", async () => {
+  await openSmall(ContactForm)
+  replies = [{ tool: "act", steps: [...contactDetails, { ref: "Send message", action: "press" }] }, fillIn]
+  send("send it")
+  const dialog = await until("the question", question)
+  bar().click()
+  await until("the panel expands", expanded)
+  click("Refuse", dialog)
+  await until("the next step", () => requests.length === 3)
+  await idle()
+  assert.ok(expanded())
+  assert.match(toolResults().at(-1)!, /"ok":true/)
+})
+
+test("the person can stop a command from the bar, even after the window changes width", async () => {
+  await open(ContactForm)
+  click("Clear conversation")
+  // The model never answers, so only Stop ends the command.
+  const answer = globalThis.fetch
+  globalThis.fetch = (input, init) =>
+    String(input instanceof Request ? input.url : input).endsWith("/chat/completions")
+      ? new Promise<Response>(() => {})
+      : answer(input, init)
+  try {
+    send("take your time")
+    await until("the command runs", () => button("Stop"))
+    setWide(false)
+    await until("the bar", bar)
+    click("Stop", bar().parentElement!)
+    await until("it stops", () => bar().textContent?.includes("Stopped."))
+    await idle()
+  } finally {
+    globalThis.fetch = answer
+  }
+})
+
+test("on a small screen, an example expands the panel and fills in the command", async () => {
+  await openSmall(Home)
+  click("Reset the dashboard statistics")
+  await until("the panel expands", expanded)
+  const input = document.querySelector<HTMLInputElement>('input[name="command"]')!
+  await until("the command has focus", () => document.activeElement === input)
+  assert.equal(input.value, "Reset the dashboard statistics")
+  assert.equal(requests.length, 0, "the person sends it")
+})
+
+test("the agent can open a page through the closed menu, which closes again", async () => {
+  // What Tailwind does with this class below lg.
+  const hidden = document.head.appendChild(document.createElement("style"))
+  hidden.textContent = ".hidden { display: none }"
+  const { checkVisibility } = window.Element.prototype
+  window.Element.prototype.checkVisibility = function () {
+    return !this.closest(".hidden")
+  }
+  const followed: Array<string | null> = []
+  const follow = (event: MouseEvent) => {
+    const link = (event.target as Element).closest("a")
+    if (!link) return
+    event.preventDefault()
+    followed.push(link.getAttribute("href"))
+  }
+  document.addEventListener("click", follow)
+  try {
+    await openSmall(() => (
+      <>
+        <SiteNav />
+        <Home />
+      </>
+    ))
+    // Twice, because the example commands and the first step in the log both say "contact" too.
+    const press: Reply = { tool: "act", steps: [{ ref: "Contact", action: "press" }] }
+    replies = [press, press]
+    send("go to contact")
+    await until("every reply is used", () => requests.length === 3)
+    await idle()
+    assert.deepEqual(followed, ["/contact", "/contact"], toolResults().join("\n"))
+    await until("the menu closes", () => button("Menu")?.getAttribute("aria-expanded") === "false")
+  } finally {
+    document.removeEventListener("click", follow)
+    window.Element.prototype.checkVisibility = checkVisibility
+    hidden.remove()
+  }
 })
 
 // Last, because a visit can connect only once.

@@ -1,6 +1,6 @@
 # Wayfinder
 
-Demo pages built from accessible UI SDK components. The command panel (wide screens only) lets an AI agent operate them through UI SDK's agent bridge (`@ui-sdk/react/agent`), so every control has a stable, human-readable label.
+Demo pages built from accessible UI SDK components. The command panel lets an AI agent operate them through UI SDK's agent bridge (`@ui-sdk/react/agent`), so every control has a stable, human-readable label.
 
 There is no server or API key to set up: each person connects their own OpenRouter account, and the browser calls a free model directly. The key stays in page memory, so a reload disconnects ([why](docs/adr/0001-browser-talks-directly-to-openrouter.md)).
 
@@ -26,7 +26,7 @@ pnpm test    # node --test on src/**/*.test.ts
 ```
 src/
   app/                 routes; pages are server components, interactive parts are "use client" files next to them
-    layout.tsx         header nav, main area, right-side command panel
+    layout.tsx         header nav, main area, command panel (on the right, or a bar at the bottom of small screens)
     connect/           where OpenRouter sends people back to after they approve
     contact/ signup/ settings/ products/ dashboard/   one folder per demo page
   ai/                  Effect services: `Connection` (OpenRouter login and key) and `Agent` (runs a command); `browser.ts` is what React uses

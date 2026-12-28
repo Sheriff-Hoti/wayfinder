@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation"
 import { useRef } from "react"
-import type { LogEntry } from "@/ai/agent"
+import { type LogEntry, maxRequests } from "@/ai/agent"
 import { askPerson, clearConversation, disconnect, runCommand, startConnecting, useAgent, useConnection } from "@/ai/browser"
 import {
   AlertDialog,
@@ -108,7 +108,7 @@ function EntryText({ entry }: { entry: LogEntry }) {
 }
 
 function Commands() {
-  const { running, log } = useAgent()
+  const { running, log, freeRequestsLeft } = useAgent()
   const stop = useRef<() => void>(undefined)
 
   function send(event: React.FormEvent<HTMLFormElement>) {
@@ -174,6 +174,13 @@ function Commands() {
           )}
         </div>
       </form>
+      {freeRequestsLeft !== undefined && (
+        <p className="text-xs text-muted-foreground">
+          {freeRequestsLeft === 0
+            ? "You have no free requests left today."
+            : `${freeRequestsLeft} free ${freeRequestsLeft === 1 ? "request" : "requests"} left today. A command can use up to ${maxRequests}.`}
+        </p>
+      )}
       <div className="flex gap-2">
         <Button variant="ghost" size="sm" disabled={running} onClick={() => clearConversation()}>
           Clear conversation

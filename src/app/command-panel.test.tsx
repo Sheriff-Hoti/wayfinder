@@ -41,7 +41,7 @@ style.textContent = "[popover] { display: block !important }"
 window.document.head.append(style)
 
 type Step = { ref: string; action: string; args?: Array<unknown> }
-type Reply = { tool: "act"; steps: Array<Step> } | { tool: "snapshot" } | string
+type Reply = { tool: "act"; steps: Array<Step> } | { tool: "snapshot" } | { tool: "query"; text: string } | string
 
 let replies: Array<Reply> = []
 // What the model was sent, one entry per request.
@@ -65,7 +65,7 @@ globalThis.fetch = async (input, init) => {
               type: "function",
               function: {
                 name: reply.tool,
-                arguments: JSON.stringify(reply.tool === "act" ? { steps: reply.steps } : {}),
+                arguments: JSON.stringify({ ...reply, tool: undefined }),
               },
             },
           ],
@@ -257,4 +257,48 @@ test("a person using the page isn't asked", async () => {
   click("Reset to zero")
   await until("the reset", () => main().textContent?.includes("Statistics reset."))
   assert.equal(question(), undefined)
+})
+
+const emailFields: Array<{ name: string; Page: ComponentType; label: string; steps: Array<Step> }> = [
+  { name: "contact form", Page: ContactForm, label: "Contact email", steps: contactDetails },
+  { name: "sign-up", Page: SignupWizard, label: "Email", steps: finalActions[1]!.steps.slice(0, 3) },
+]
+const toolResults = () =>
+  (JSON.parse(requests.at(-1)!) as Array<{ role: string; content: string }>)
+    .filter(({ role }) => role === "tool")
+    .map(({ content }) => content)
+
+for (const { name, Page, label, steps } of emailFields) {
+  test(`the agent can fill in the ${name}'s email but not read it back`, async () => {
+    await open(Page)
+    replies = [{ tool: "act", steps }, { tool: "snapshot" }, { tool: "query", text: label }]
+    send("fill it in")
+    await until("every reply is used", () => requests.length === 4)
+    await idle()
+    const input = document.querySelector<HTMLInputElement>('input[name="email"]')!
+    assert.equal(input.value, "ada@example.com")
+    const results = toolResults().slice(-3)
+    assert.equal(results.length, 3)
+    for (const result of results) {
+      assert.match(result, /\[redacted\]/)
+      assert.doesNotMatch(result, /ada@example\.com/)
+    }
+  })
+}
+
+test("the agent can't read the email on sign-up's review step", async () => {
+  await open(SignupWizard)
+  replies = [
+    { tool: "act", steps: finalActions[1]!.steps.slice(0, -1) },
+    { tool: "snapshot" },
+    { tool: "query", text: "Create account" },
+    { tool: "query", text: "ada@example.com" },
+  ]
+  send("fill it in")
+  await until("every reply is used", () => requests.length === 5)
+  await idle()
+  assert.ok(main().textContent?.includes("ada@example.com"), "the person still sees it")
+  const results = toolResults().slice(-4)
+  assert.match(results[1]!, /Create account/)
+  for (const result of results) assert.doesNotMatch(result, /ada@example\.com/)
 })

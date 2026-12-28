@@ -26,7 +26,7 @@ export function ContactForm() {
           <Input autoComplete="name" required />
           <FieldError match="valueMissing">Enter your name.</FieldError>
         </Field>
-        <Field name="email">
+        <Field name="email" data-agent-secret>
           <FieldLabel>Contact email</FieldLabel>
           <Input type="email" autoComplete="email" required />
           <FieldError match="valueMissing">Enter your email address.</FieldError>

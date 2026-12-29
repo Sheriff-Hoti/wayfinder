@@ -11,6 +11,9 @@ importers:
       '@effect/ai-openai-compat':
         specifier: 4.2.1
         version: 4.2.1(effect@4.2.1)
+      '@effect/atom-react':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(react@19.3.1)(scheduler@0.28.0)
       '@ui-sdk/core':
         specifier: 0.1.0-beta.26
         version: 0.1.0-beta.26
@@ -234,6 +237,13 @@ packages:
     resolution: {integrity: sha512-wcLlc+Z2eiZBJ+JlaihPgSnv0orTCNf//hzNaXjwyHG0S5gUuS3UHerXXxfVGomRQf1EHPTMZPMcuMc9ocpxKw==}
     peerDependencies:
       effect: ^4.2.1
+
+  '@effect/atom-react@4.2.1':
+    resolution: {integrity: sha512-xM80ymZEG6ZfH3xyGnYZS+haJ2gL6ywkcF7o2bUhXb8/Buh5mGthNM8UDsH07R7L2RFixJu+rWDQtCt1QKGZjQ==}
+    peerDependencies:
+      effect: ^4.2.1
+      react: '>=19.0.0 <20.0.0'
+      scheduler: '>=0.25.0 <0.29.0'
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -3216,6 +3226,12 @@ snapshots:
   '@effect/ai-openai-compat@4.2.1(effect@4.2.1)':
     dependencies:
       effect: 4.2.1
+
+  '@effect/atom-react@4.2.1(effect@4.2.1)(react@19.3.1)(scheduler@0.28.0)':
+    dependencies:
+      effect: 4.2.1
+      react: 19.3.1
+      scheduler: 0.28.0
 
   '@emnapi/runtime@1.11.3':
     dependencies:

@@ -1,9 +1,12 @@
 "use client"
 
+import { useAtom, useAtomSet } from "@effect/atom-react"
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/react/drawer"
-import { ChevronUpIcon, XIcon } from "lucide-react"
+import { Option } from "effect"
+import { AsyncResult, Atom } from "effect/reactivity"
+import { ChevronUpIcon, MicIcon, XIcon } from "lucide-react"
 import { usePathname } from "next/navigation"
-import { useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { type AgentState, type LogEntry, maxRequests } from "@/ai/agent"
 import {
   askPerson,
@@ -15,6 +18,7 @@ import {
   useAgent,
   useConnection,
 } from "@/ai/browser"
+import { canListen } from "@/ai/speech"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,6 +35,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { commandDrawer, commandInput } from "./command-input"
+import { doneAtom, speechAtom } from "./command-speech"
 
 // Tailwind's lg.
 const wideQuery = "(min-width: 64rem)"
@@ -88,11 +93,18 @@ function latest({ log }: AgentState) {
 
 function SmallPanel({ running, news, children }: { running: boolean; news?: React.ReactNode; children: React.ReactNode }) {
   const [open, setOpen] = useState(false)
+  const setSpeech = useAtomSet(speechAtom)
+
+  function changeOpen(open: boolean) {
+    setOpen(open)
+    // The microphone is never on out of sight.
+    if (!open) setSpeech(Atom.Reset)
+  }
 
   return (
     // Never modal: the agent can't operate a page that is blocked.
     // On touch screens, the default driver would cover the page and take its taps.
-    <Drawer controller={commandDrawer} open={open} onOpenChange={setOpen} modal={false} driver="pointer">
+    <Drawer controller={commandDrawer} open={open} onOpenChange={changeOpen} modal={false} driver="pointer">
       <div className="flex items-center gap-2">
         <DrawerTrigger className={cn(buttonVariants({ variant: "ghost", size: "lg" }), "min-w-0 flex-1 justify-between")}>
           <span className="truncate">
@@ -203,12 +215,39 @@ function EntryText({ entry }: { entry: LogEntry }) {
   )
 }
 
+const speechProblems: Record<string, string> = {
+  "not-allowed": "The microphone is blocked. Allow it in your browser's settings for this site.",
+  "service-not-allowed": "Your browser doesn't allow speech recognition here.",
+  "audio-capture": "No microphone was found.",
+  "no-speech": "Nothing was heard.",
+  network: "Your browser couldn't reach its speech service.",
+}
+
 function Commands({ running, log, freeRequestsLeft }: AgentState) {
+  const [speech, setSpeech] = useAtom(speechAtom)
+  const setDone = useAtomSet(doneAtom)
+  const listening = speech.waiting
+  const speechState = Option.getOrUndefined(AsyncResult.value(speech))
+  const speechProblem = !listening && speechState?._tag === "Failed" ? speechState.reason : undefined
+
+  // Disconnecting, or a window that changes width, takes the panel away.
+  useEffect(() => () => setSpeech(Atom.Reset), [setSpeech])
+
+  // Both take away the button that had focus.
+  function speak() {
+    setSpeech()
+    commandInput.focus()
+  }
+  function cancel() {
+    setSpeech(Atom.Reset)
+    commandInput.focus()
+  }
+
   function send(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     const text = String(new FormData(form).get("command")).trim()
-    if (!text || running) return
+    if (!text || running || listening) return
     form.reset()
     runCommand(text)
     commandDrawer.close()
@@ -257,13 +296,51 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
       <form onSubmit={send} className="flex flex-col gap-3">
         <Field name="command">
           <FieldLabel>Command</FieldLabel>
-          <Input controller={commandInput} placeholder="Go to the products page" autoComplete="off" required />
+          <div className="flex gap-2">
+            <Input
+              controller={commandInput}
+              placeholder="Go to the products page"
+              autoComplete="off"
+              required
+              readOnly={listening}
+              onValueChange={() => {
+                if (speechProblem) setSpeech(Atom.Reset)
+              }}
+            />
+            {canListen() && !listening && (
+              <Button variant="outline" size="icon" aria-label="Speak a command" onClick={speak}>
+                <MicIcon aria-hidden="true" />
+              </Button>
+            )}
+          </div>
           <FieldError match="valueMissing">Type a command.</FieldError>
         </Field>
+        <p role="alert" className="text-destructive empty:hidden">
+          {speechProblem && (speechProblems[speechProblem] ?? "Speech recognition stopped working. Try again.")}
+        </p>
+        <p role="status" className="text-muted-foreground empty:hidden">
+          {listening && (speechState?._tag === "Starting" ? "Waiting for the microphone…" : "Listening…")}
+        </p>
+        {canListen() && (
+          <p className="text-xs text-muted-foreground">
+            Your browser may send what you say to its own speech service. Don&apos;t say real personal details.
+          </p>
+        )}
         <div className="flex gap-2">
-          <Button type="submit" disabled={running}>
-            {running ? "Working…" : "Send"}
-          </Button>
+          {listening ? (
+            <>
+              <Button disabled={speechState?._tag !== "Listening"} onClick={() => setDone((presses) => presses + 1)}>
+                Done
+              </Button>
+              <Button variant="outline" onClick={cancel}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button type="submit" disabled={running}>
+              {running ? "Working…" : "Send"}
+            </Button>
+          )}
           {running && (
             <Button variant="outline" onClick={stopCommand}>
               Stop

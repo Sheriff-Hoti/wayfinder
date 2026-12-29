@@ -9,8 +9,8 @@ A person's permission for Wayfinder to use their OpenRouter credits. It does not
 _Avoid_: Login, sign-in, account, session
 
 **Command**:
-One thing a person asks the agent to do, in their own words. The agent may take several steps to carry it out.
-_Avoid_: Prompt, message, query, request
+One thing a person asks the agent to do, in their own words, typed or spoken. The agent may take several steps to carry it out.
+_Avoid_: Prompt, message, query, request, voice command
 
 **Redacted field**:
 A form field the agent can fill in but whose value it cannot read back.

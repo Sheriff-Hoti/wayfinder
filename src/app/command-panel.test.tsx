@@ -3,8 +3,9 @@ import { after, afterEach, before, beforeEach, test } from "node:test"
 import { JSDOM } from "jsdom"
 import type { ComponentType } from "react"
 import type { Root } from "react-dom/client"
+import { FakeEngine } from "@/ai/fake-speech-engine"
 
-// The real pages, command panel and ui-sdk bridge. Only OpenRouter is fake.
+// The real pages, command panel and ui-sdk bridge. Only OpenRouter and the speech engine are fake.
 
 const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
   url: "http://localhost/",
@@ -155,6 +156,7 @@ beforeEach(() => {
   setWide(true)
   replies = []
   requests = []
+  Object.assign(globalThis, { SpeechRecognition: FakeEngine })
   const container = document.body.appendChild(document.createElement("div"))
   root = createRoot(container)
 })
@@ -564,12 +566,127 @@ test("the agent can open a page through the closed menu, which closes again", as
   }
 })
 
+const box = () => document.querySelector<HTMLInputElement>('input[name="command"]')!
+const speakButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Speak a command"]')
+const speak = async () => {
+  speakButton()!.click()
+  await until("it listens", () => button("Done")?.disabled === false)
+  return FakeEngine.current
+}
+const type = (text: string) => {
+  // React tracks the value it last saw, so a plain assignment would look like no change.
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(box(), text)
+  box().dispatchEvent(new window.Event("input", { bubbles: true }))
+}
+
+test("what the person says joins what they typed, and they send it", async () => {
+  await open(Home)
+  type("Go to settings")
+  const engine = await speak()
+  assert.equal(button("Send"), undefined, "a half-heard command can't be sent")
+  assert.ok(box().readOnly)
+  engine.hear("and turn on")
+  await until("the words appear", () => box().value === "Go to settings and turn on")
+  engine.hear("and turn on", " dark mode")
+  box().form!.requestSubmit()
+  click("Done")
+  await until("it ends", () => button("Send"))
+  assert.equal(box().value, "Go to settings and turn on dark mode")
+  assert.equal(document.activeElement, box())
+  assert.equal(engine.microphoneOn, false)
+  assert.equal(requests.length, 0, "the person sends it")
+
+  click("Send")
+  await until("the request", () => requests.length === 1)
+  assert.match(requests[0]!, /Go to settings and turn on dark mode/)
+  await idle()
+})
+
+test("cancelling brings back what was typed", async () => {
+  await open(Home)
+  type("Go to settings")
+  const engine = await speak()
+  engine.hear("never mind")
+  await until("the words appear", () => box().value === "Go to settings never mind")
+  click("Cancel")
+  await until("it ends", () => button("Send"))
+  assert.equal(box().value, "Go to settings")
+  assert.equal(document.activeElement, box())
+  await until("the microphone is off", () => !engine.microphoneOn)
+})
+
+test("a problem shows under the input until the person types or speaks again", async () => {
+  await open(Home)
+  const problem = () => document.querySelector("aside form [role=alert]")?.textContent
+  type("Go to settings")
+  const engine = await speak()
+  engine.hear("and")
+  engine.fail("not-allowed")
+  await until("the problem", () => problem()?.includes("microphone is blocked"))
+  assert.equal(box().value, "Go to settings")
+  assert.equal(document.activeElement, box())
+  type("Go to products")
+  await until("the problem goes away", () => !problem())
+
+  ;(await speak()).fail("network")
+  await until("the next problem", () => problem()?.includes("speech service"))
+  await speak()
+  assert.ok(!problem())
+  click("Cancel")
+  await idle()
+})
+
+test("the person is told where their voice may go, and only offered to speak where the browser can listen", async () => {
+  const notice = "Your browser may send what you say to its own speech service. Don't say real personal details."
+  const panel = document.body
+  await open(Home)
+  assert.ok(panel.textContent?.includes(notice))
+  root.render(null)
+  await until("the panel goes", () => !button("Send"))
+  Object.assign(globalThis, { SpeechRecognition: undefined })
+  await open(Home)
+  assert.equal(speakButton(), null)
+  assert.ok(!panel.textContent?.includes(notice))
+})
+
+test("the person can speak the next command while the agent works", async () => {
+  await open(ContactForm)
+  replies = [{ tool: "act", steps: [...contactDetails, { ref: "Send message", action: "press" }] }, "Done."]
+  send("send it")
+  const dialog = await until("the question", question)
+  const engine = await speak()
+  assert.ok(button("Stop"), "the agent can still be stopped")
+  engine.hear("go to products")
+  click("Done")
+  await until("it ends", () => button("Working…"))
+  assert.equal(box().value, "go to products")
+  assert.equal(button("Working…")!.disabled, true)
+  click("Refuse", dialog)
+  await idle()
+  assert.equal(box().value, "go to products")
+})
+
+test("on a small screen, collapsing the panel stops listening", async () => {
+  await openSmall(Home)
+  bar().click()
+  await until("the panel expands", expanded)
+  const engine = await speak()
+  engine.hear("go to")
+  click("", sheet().querySelector('[aria-label="Collapse"]')!.parentElement!)
+  await until("the panel collapses", () => !expanded())
+  await until("the microphone is off", () => !engine.microphoneOn)
+  assert.equal(box().value, "")
+  assert.notEqual(document.activeElement, box())
+})
+
 // Last, because a visit can connect only once.
 test("disconnecting says the key still works and links to where to delete it", async () => {
   await open(Home)
   const link = () => document.querySelector<HTMLAnchorElement>('a[href="https://openrouter.ai/settings/keys"]')
   assert.equal(link(), null)
+  const engine = await speak()
   click("Disconnect")
+  await until("the microphone is off", () => !engine.microphoneOn)
   await until("the link", link)
   assert.match(link()!.closest("p")?.textContent ?? "", /still works on OpenRouter/)
   assert.ok(button("Connect OpenRouter"))

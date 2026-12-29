@@ -128,7 +128,7 @@ const main = () => document.querySelector("main")!
 const idle = () => until("the command ends", () => button("Send"))
 
 const send = (text: string) => {
-  const input = document.querySelector<HTMLInputElement>('input[name="command"]')!
+  const input = document.querySelector<HTMLTextAreaElement>('[name="command"]')!
   input.value = text
   input.form!.requestSubmit()
 }
@@ -442,7 +442,7 @@ test("the panel shows the free requests left, and says when there are none", asy
 test("an example on the home page fills in the command, and sending clears it", async () => {
   await open(Home)
   click("Reset the dashboard statistics")
-  const input = document.querySelector<HTMLInputElement>('input[name="command"]')!
+  const input = document.querySelector<HTMLTextAreaElement>('[name="command"]')!
   await until("the command is filled in", () => input.value === "Reset the dashboard statistics")
   assert.equal(document.activeElement, input)
   assert.equal(requests.length, 0, "the person sends it")
@@ -522,7 +522,7 @@ test("on a small screen, an example expands the panel and fills in the command",
   await openSmall(Home)
   click("Reset the dashboard statistics")
   await until("the panel expands", expanded)
-  const input = document.querySelector<HTMLInputElement>('input[name="command"]')!
+  const input = document.querySelector<HTMLTextAreaElement>('[name="command"]')!
   await until("the command has focus", () => document.activeElement === input)
   assert.equal(input.value, "Reset the dashboard statistics")
   assert.equal(requests.length, 0, "the person sends it")
@@ -566,7 +566,7 @@ test("the agent can open a page through the closed menu, which closes again", as
   }
 })
 
-const box = () => document.querySelector<HTMLInputElement>('input[name="command"]')!
+const box = () => document.querySelector<HTMLTextAreaElement>('[name="command"]')!
 const speakButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Speak a command"]')
 const speak = async () => {
   speakButton()!.click()
@@ -578,9 +578,27 @@ const listeningEnds = () =>
   until("it ends", () => !box().readOnly && speakButton()!.getAttribute("aria-pressed") === "false")
 const type = (text: string) => {
   // React tracks the value it last saw, so a plain assignment would look like no change.
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(box(), text)
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text)
   box().dispatchEvent(new window.Event("input", { bubbles: true }))
 }
+
+test("Enter sends the command, and Shift+Enter starts a new line", async () => {
+  await open(Home)
+  // Returns whether the key still did what it normally does, which is starting a new line.
+  const enter = (init?: KeyboardEventInit) =>
+    box().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }))
+  type("Go to settings")
+  assert.ok(enter({ shiftKey: true }))
+  assert.ok(enter({ isComposing: true }), "Enter also accepts a suggestion while typing Japanese, for example")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(requests.length, 0)
+
+  assert.equal(enter(), false)
+  await until("the request", () => requests.length === 1)
+  assert.match(requests[0]!, /Go to settings/)
+  await until("the input clears", () => box().value === "")
+  await idle()
+})
 
 test("what the person says joins what they typed, and they send it", async () => {
   await open(Home)

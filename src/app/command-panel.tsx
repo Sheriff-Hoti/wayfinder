@@ -33,7 +33,7 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { commandDrawer, commandInput } from "./command-input"
 import { doneAtom, speechAtom } from "./command-speech"
@@ -73,9 +73,10 @@ export function CommandPanel() {
     <>
       {wide ? (
         // Prerendered on every screen, so CSS hides it until a small one switches to the bar.
-        <div className="hidden flex-col gap-4 lg:flex">
-          <h2 className="font-heading font-semibold">Command panel</h2>
-          {content}
+        // As tall as the window minus the header, so the panel scrolls and not the page.
+        <div className="sticky top-0 hidden max-h-[calc(100dvh-3.5rem)] flex-col lg:flex">
+          <h2 className="px-4 pt-4 pb-2 font-heading font-semibold">Command panel</h2>
+          <PanelScroller>{content}</PanelScroller>
         </div>
       ) : (
         <SmallPanel running={agent.running} news={connected ? latest(agent) : problem}>
@@ -90,6 +91,15 @@ export function CommandPanel() {
 function latest({ log }: AgentState) {
   const entry = log.at(-1)
   return entry && (entry.kind === "command" ? "Working…" : <EntryText entry={entry} />)
+}
+
+function PanelScroller({ children }: { children: React.ReactNode }) {
+  return (
+    // Reversed, so a long conversation opens at its end and stays there as it grows.
+    <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain px-4 pb-4">
+      <div className="flex flex-col gap-4">{children}</div>
+    </div>
+  )
 }
 
 function SmallPanel({ running, news, children }: { running: boolean; news?: React.ReactNode; children: React.ReactNode }) {
@@ -139,10 +149,7 @@ function SmallPanel({ running, news, children }: { running: boolean; news?: Reac
             <XIcon aria-hidden="true" />
           </DrawerClose>
         </div>
-        {/* Reversed, so a long conversation opens at its end. */}
-        <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-4 pb-4">
-          <div className="flex flex-col gap-4">{children}</div>
-        </div>
+        <PanelScroller>{children}</PanelScroller>
       </DrawerContent>
     </Drawer>
   )
@@ -264,7 +271,7 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
             key={entry.id}
             className={cn(
               "wrap-anywhere",
-              entry.kind === "command" && "rounded-2xl bg-muted px-3 py-2",
+              entry.kind === "command" && "whitespace-pre-wrap rounded-2xl bg-muted px-3 py-2",
               entry.kind === "step" && "text-xs text-muted-foreground",
               entry.kind === "problem" && "text-destructive",
             )}
@@ -299,15 +306,23 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
       <form onSubmit={send} className="flex flex-col gap-3">
         <Field name="command">
           <FieldLabel>Command</FieldLabel>
-          <div className="flex gap-2">
-            <Input
+          <div className="flex items-end gap-2">
+            <Textarea
+              autoResize
+              className="min-h-[calc(3lh+1rem+2px)]"
               controller={commandInput}
               placeholder="Go to the products page"
               autoComplete="off"
+              enterKeyHint="send"
               required
               readOnly={listening}
               onValueChange={() => {
                 if (speechProblem) setSpeech(Atom.Reset)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
               }}
             />
             {canListen() && (

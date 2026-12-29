@@ -18,7 +18,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={cn("h-full antialiased", "font-sans", geist.variable, geistMonoHeading.variable)}>
       <body className="flex min-h-full flex-col max-lg:pb-14">
-        <header className="border-b px-6 py-3">
+        <header className="border-b px-6 py-3 lg:h-14">
           <SiteNav />
         </header>
         <div className="flex flex-1">
@@ -28,7 +28,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <aside
             aria-label="Command panel"
             data-agent-hidden
-            className="fixed inset-x-0 bottom-0 z-10 min-h-14 border-t bg-background p-2 text-sm lg:static lg:w-80 lg:shrink-0 lg:border-t-0 lg:border-l lg:p-4"
+            className="fixed inset-x-0 bottom-0 z-10 min-h-14 border-t bg-background p-2 text-sm lg:static lg:w-80 lg:shrink-0 lg:border-t-0 lg:border-l lg:p-0"
           >
             <LazyCommandPanel />
           </aside>

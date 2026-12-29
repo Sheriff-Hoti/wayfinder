@@ -6,7 +6,7 @@ import { Option } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
 import { ChevronUpIcon, MicIcon, XIcon } from "lucide-react"
 import { usePathname } from "next/navigation"
-import { useEffect, useState, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { type AgentState, type LogEntry, maxRequests } from "@/ai/agent"
 import {
   askPerson,
@@ -233,6 +233,15 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
   // Disconnecting, or a window that changes width, takes the panel away.
   useEffect(() => () => setSpeech(Atom.Reset), [setSpeech])
 
+  // Send appears where Done was, so a late click on Done would send words the person hasn't checked.
+  const listenedUntil = useRef(0)
+  useEffect(() => {
+    if (!listening) return
+    return () => {
+      listenedUntil.current = Date.now()
+    }
+  }, [listening])
+
   // Both take away the button that had focus.
   function speak() {
     setSpeech()
@@ -247,7 +256,7 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
     event.preventDefault()
     const form = event.currentTarget
     const text = String(new FormData(form).get("command")).trim()
-    if (!text || running || listening) return
+    if (!text || running || listening || Date.now() - listenedUntil.current < 500) return
     form.reset()
     runCommand(text)
     commandDrawer.close()
@@ -368,8 +377,16 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
 }
 
 function Question() {
+  const setDone = useAtomSet(doneAtom)
+
   return (
-    <AlertDialog controller={askPerson.controller}>
+    <AlertDialog
+      controller={askPerson.controller}
+      onOpenChange={(open) => {
+        // It covers the panel, so the person couldn't stop the microphone.
+        if (open) setDone((presses) => presses + 1)
+      }}
+    >
       <AlertDialogContent data-agent-hidden>
         {({ payload }) => (
           <>

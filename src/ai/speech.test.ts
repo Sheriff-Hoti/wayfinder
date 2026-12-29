@@ -109,3 +109,39 @@ test("a browser that refuses to start is an error, not a crash", async () => {
     Effect.sync(() => assert.deepEqual(states.at(-1), { _tag: "Failed", reason: "not-started" })),
   )
 })
+
+test("a noise without words doesn't use up the time to start speaking", () =>
+  listening(({ engine, states, wait }) =>
+    Effect.gen(function* () {
+      engine.hear("")
+      yield* wait("7 seconds")
+      assert.equal(states.at(-1)?._tag, "Listening")
+      assert.equal(engine.microphoneOn, true)
+    }),
+  ))
+
+test("Done keeps the words even if the browser never finishes, or fails while finishing", async () => {
+  class Stuck extends FakeEngine {
+    stop() {}
+  }
+  Object.assign(globalThis, { SpeechRecognition: Stuck })
+  await listening(({ engine, states, done, wait }) =>
+    Effect.gen(function* () {
+      engine.hear("go to products")
+      yield* done
+      assert.equal(states.at(-1)?._tag, "Finishing")
+      yield* wait("4 seconds")
+      assert.deepEqual(states.at(-1), { _tag: "Heard", text: "go to products" })
+      assert.equal(engine.microphoneOn, false)
+    }),
+  )
+  await listening(({ engine, states, done }) =>
+    Effect.gen(function* () {
+      engine.hear("go to products")
+      yield* done
+      engine.fail("network")
+      yield* settle
+      assert.deepEqual(states.at(-1), { _tag: "Heard", text: "go to products" })
+    }),
+  )
+})

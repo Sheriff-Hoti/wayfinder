@@ -10,9 +10,15 @@ export const doneAtom = Atom.make(0)
 // Write Atom.Reset to cancel, which brings that text back.
 export const speechAtom = Atom.fn((_: void, get) =>
   Stream.suspend(() => {
-    const before = commandInput.getValue()
+    let before = commandInput.getValue()
+    let shown = before
     const show = (heard: string) =>
-      Effect.sync(() => void commandInput.setValue(heard ? `${before.trimEnd()} ${heard}`.trimStart() : before))
+      Effect.sync(() => {
+        // An example from the home page may have replaced the text meanwhile.
+        if (commandInput.getValue() !== shown) before = commandInput.getValue()
+        commandInput.setValue(heard ? `${before.trimEnd()} ${heard}`.trimStart() : before)
+        shown = commandInput.getValue()
+      })
     const done = get.stream(doneAtom, { withoutInitialValue: true }).pipe(Stream.take(1), Stream.runDrain)
 
     return listen(done).pipe(

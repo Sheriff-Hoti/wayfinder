@@ -594,6 +594,9 @@ test("what the person says joins what they typed, and they send it", async () =>
   assert.equal(box().value, "Go to settings and turn on dark mode")
   assert.equal(document.activeElement, box())
   assert.equal(engine.microphoneOn, false)
+  // Send appears where Done was, so this click may have been meant for Done.
+  click("Send")
+  await new Promise((resolve) => setTimeout(resolve, 600))
   assert.equal(requests.length, 0, "the person sends it")
 
   click("Send")
@@ -664,6 +667,43 @@ test("the person can speak the next command while the agent works", async () => 
   click("Refuse", dialog)
   await idle()
   assert.equal(box().value, "go to products")
+})
+
+test("a question from the agent ends listening and keeps the words, because it covers the panel", async () => {
+  await open(ContactForm)
+  let answer = () => {}
+  const ready = new Promise<void>((resolve) => (answer = resolve))
+  const fake = globalThis.fetch
+  globalThis.fetch = async (input, init) => {
+    if (String(input instanceof Request ? input.url : input).endsWith("/chat/completions")) await ready
+    return fake(input, init)
+  }
+  try {
+    replies = [{ tool: "act", steps: [...contactDetails, { ref: "Send message", action: "press" }] }, "Done."]
+    send("send it")
+    await until("it works", () => button("Working…"))
+    const engine = await speak()
+    engine.hear("go to products")
+    answer()
+    const dialog = await until("the question", question)
+    await until("the microphone is off", () => !engine.microphoneOn)
+    assert.equal(box().value, "go to products")
+    click("Refuse", dialog)
+    await idle()
+  } finally {
+    globalThis.fetch = fake
+  }
+})
+
+test("an example pressed while listening isn't lost", async () => {
+  await open(Home)
+  const engine = await speak()
+  engine.hear("please")
+  await until("the words appear", () => box().value === "please")
+  click("Reset the dashboard statistics")
+  click("Cancel")
+  await idle()
+  assert.equal(box().value, "Reset the dashboard statistics")
 })
 
 test("on a small screen, collapsing the panel stops listening", async () => {

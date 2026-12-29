@@ -570,9 +570,12 @@ const box = () => document.querySelector<HTMLInputElement>('input[name="command"
 const speakButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Speak a command"]')
 const speak = async () => {
   speakButton()!.click()
-  await until("it listens", () => button("Done")?.disabled === false)
+  await until("it listens", () => document.querySelector("aside form [role=status]")?.textContent === "Listening…")
+  assert.equal(speakButton()!.getAttribute("aria-pressed"), "true")
   return FakeEngine.current
 }
+const listeningEnds = () =>
+  until("it ends", () => !box().readOnly && speakButton()!.getAttribute("aria-pressed") === "false")
 const type = (text: string) => {
   // React tracks the value it last saw, so a plain assignment would look like no change.
   Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(box(), text)
@@ -583,20 +586,17 @@ test("what the person says joins what they typed, and they send it", async () =>
   await open(Home)
   type("Go to settings")
   const engine = await speak()
-  assert.equal(button("Send"), undefined, "a half-heard command can't be sent")
+  assert.ok(button("Send")!.disabled, "a half-heard command can't be sent")
   assert.ok(box().readOnly)
   engine.hear("and turn on")
   await until("the words appear", () => box().value === "Go to settings and turn on")
   engine.hear("and turn on", " dark mode")
   box().form!.requestSubmit()
-  click("Done")
-  await until("it ends", () => button("Send"))
+  speakButton()!.click()
+  await listeningEnds()
   assert.equal(box().value, "Go to settings and turn on dark mode")
   assert.equal(document.activeElement, box())
   assert.equal(engine.microphoneOn, false)
-  // Send appears where Done was, so this click may have been meant for Done.
-  click("Send")
-  await new Promise((resolve) => setTimeout(resolve, 600))
   assert.equal(requests.length, 0, "the person sends it")
 
   click("Send")
@@ -605,17 +605,20 @@ test("what the person says joins what they typed, and they send it", async () =>
   await idle()
 })
 
-test("cancelling brings back what was typed", async () => {
+test("pressing the button again before the microphone is ready turns it off", async () => {
+  // The browser is still asking for permission.
+  class Asking extends FakeEngine {
+    start() {
+      this.microphoneOn = true
+    }
+  }
+  Object.assign(globalThis, { SpeechRecognition: Asking })
   await open(Home)
-  type("Go to settings")
-  const engine = await speak()
-  engine.hear("never mind")
-  await until("the words appear", () => box().value === "Go to settings never mind")
-  click("Cancel")
-  await until("it ends", () => button("Send"))
-  assert.equal(box().value, "Go to settings")
-  assert.equal(document.activeElement, box())
-  await until("the microphone is off", () => !engine.microphoneOn)
+  speakButton()!.click()
+  await until("it waits", () => speakButton()!.getAttribute("aria-pressed") === "true")
+  speakButton()!.click()
+  await listeningEnds()
+  await until("the microphone is off", () => !FakeEngine.current.microphoneOn)
 })
 
 test("a problem shows under the input until the person types or speaks again", async () => {
@@ -626,8 +629,7 @@ test("a problem shows under the input until the person types or speaks again", a
   engine.hear("and")
   engine.fail("not-allowed")
   await until("the problem", () => problem()?.includes("microphone is blocked"))
-  assert.equal(box().value, "Go to settings")
-  assert.equal(document.activeElement, box())
+  assert.equal(box().value, "Go to settings and", "what was heard stays")
   type("Go to products")
   await until("the problem goes away", () => !problem())
 
@@ -635,8 +637,8 @@ test("a problem shows under the input until the person types or speaks again", a
   await until("the next problem", () => problem()?.includes("speech service"))
   await speak()
   assert.ok(!problem())
-  click("Cancel")
-  await idle()
+  speakButton()!.click()
+  await listeningEnds()
 })
 
 test("the person is told where their voice may go, and only offered to speak where the browser can listen", async () => {
@@ -660,8 +662,8 @@ test("the person can speak the next command while the agent works", async () => 
   const engine = await speak()
   assert.ok(button("Stop"), "the agent can still be stopped")
   engine.hear("go to products")
-  click("Done")
-  await until("it ends", () => button("Working…"))
+  speakButton()!.click()
+  await listeningEnds()
   assert.equal(box().value, "go to products")
   assert.equal(button("Working…")!.disabled, true)
   click("Refuse", dialog)
@@ -701,9 +703,9 @@ test("an example pressed while listening isn't lost", async () => {
   engine.hear("please")
   await until("the words appear", () => box().value === "please")
   click("Reset the dashboard statistics")
-  click("Cancel")
-  await idle()
-  assert.equal(box().value, "Reset the dashboard statistics")
+  speakButton()!.click()
+  await listeningEnds()
+  assert.match(box().value, /^Reset the dashboard statistics/)
 })
 
 test("on a small screen, collapsing the panel stops listening", async () => {
@@ -712,10 +714,11 @@ test("on a small screen, collapsing the panel stops listening", async () => {
   await until("the panel expands", expanded)
   const engine = await speak()
   engine.hear("go to")
+  await until("the words appear", () => box().value === "go to")
   click("", sheet().querySelector('[aria-label="Collapse"]')!.parentElement!)
   await until("the panel collapses", () => !expanded())
   await until("the microphone is off", () => !engine.microphoneOn)
-  assert.equal(box().value, "")
+  assert.equal(box().value, "go to", "what was heard stays")
   assert.notEqual(document.activeElement, box())
 })
 

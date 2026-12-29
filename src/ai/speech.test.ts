@@ -38,7 +38,7 @@ const listening = <A>(
     }).pipe(Effect.provide(TestClock.layer())),
   )
 
-test("pressing Done keeps what was said and frees the microphone", () =>
+test("stopping it keeps what was said and frees the microphone", () =>
   listening(({ engine, states, done }) =>
     Effect.gen(function* () {
       engine.hear("open the", " products page")
@@ -88,7 +88,7 @@ test("after an error it says why, and the microphone stays off", () =>
     }),
   ))
 
-test("cancelling before anything was said leaves the microphone off", () =>
+test("interrupting it before anything was said leaves the microphone off", () =>
   listening(({ engine, states, cancel, wait }) =>
     Effect.gen(function* () {
       yield* cancel
@@ -120,7 +120,7 @@ test("a noise without words doesn't use up the time to start speaking", () =>
     }),
   ))
 
-test("Done keeps the words even if the browser never finishes, or fails while finishing", async () => {
+test("stopping it keeps the words even if the browser never finishes, or fails while finishing", async () => {
   class Stuck extends FakeEngine {
     stop() {}
   }

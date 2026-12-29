@@ -4,9 +4,10 @@ import { useAtom, useAtomSet } from "@effect/atom-react"
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/react/drawer"
 import { Option } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
+import { Toggle } from "@ui-sdk/react/toggle"
 import { ChevronUpIcon, MicIcon, XIcon } from "lucide-react"
 import { usePathname } from "next/navigation"
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { type AgentState, type LogEntry, maxRequests } from "@/ai/agent"
 import {
   askPerson,
@@ -228,35 +229,28 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
   const setDone = useAtomSet(doneAtom)
   const listening = speech.waiting
   const speechState = Option.getOrUndefined(AsyncResult.value(speech))
+  const microphone =
+    listening && speechState?._tag === "Starting"
+      ? "starting"
+      : listening && speechState?._tag === "Listening"
+        ? "on"
+        : "off"
   const speechProblem = !listening && speechState?._tag === "Failed" ? speechState.reason : undefined
 
   // Disconnecting, or a window that changes width, takes the panel away.
   useEffect(() => () => setSpeech(Atom.Reset), [setSpeech])
 
-  // Send appears where Done was, so a late click on Done would send words the person hasn't checked.
-  const listenedUntil = useRef(0)
-  useEffect(() => {
-    if (!listening) return
-    return () => {
-      listenedUntil.current = Date.now()
-    }
-  }, [listening])
-
-  // Both take away the button that had focus.
-  function speak() {
-    setSpeech()
-    commandInput.focus()
-  }
-  function cancel() {
-    setSpeech(Atom.Reset)
-    commandInput.focus()
+  function changeMicrophone(on: boolean) {
+    if (on) setSpeech()
+    else if (microphone === "on") setDone((presses) => presses + 1)
+    else setSpeech(Atom.Reset)
   }
 
   function send(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = event.currentTarget
     const text = String(new FormData(form).get("command")).trim()
-    if (!text || running || listening || Date.now() - listenedUntil.current < 500) return
+    if (!text || running || listening) return
     form.reset()
     runCommand(text)
     commandDrawer.close()
@@ -316,10 +310,26 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
                 if (speechProblem) setSpeech(Atom.Reset)
               }}
             />
-            {canListen() && !listening && (
-              <Button variant="outline" size="icon" aria-label="Speak a command" onClick={speak}>
-                <MicIcon aria-hidden="true" />
-              </Button>
+            {canListen() && (
+              <Toggle
+                aria-label="Speak a command"
+                pressed={microphone !== "off"}
+                onPressedChange={changeMicrophone}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "icon" }),
+                  "relative data-pressed:border-transparent data-pressed:bg-destructive data-pressed:text-background dark:data-pressed:bg-destructive",
+                  microphone === "starting" && "motion-safe:animate-pulse",
+                )}
+              >
+                {microphone === "on" && (
+                  <>
+                    <span className="absolute inset-0.5 rounded-full bg-destructive/50 motion-safe:animate-ping motion-safe:[animation-duration:2s] motion-reduce:-inset-1 motion-reduce:bg-destructive/30" />
+                    <span className="absolute inset-0.5 rounded-full bg-destructive/50 [animation-delay:1s] motion-safe:animate-ping motion-safe:[animation-duration:2s] motion-reduce:hidden" />
+                    <span className="absolute inset-0 rounded-full bg-destructive" />
+                  </>
+                )}
+                <MicIcon aria-hidden="true" className="relative" />
+              </Toggle>
             )}
           </div>
           <FieldError match="valueMissing">Type a command.</FieldError>
@@ -328,7 +338,8 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
           {speechProblem && (speechProblems[speechProblem] ?? "Speech recognition stopped working. Try again.")}
         </p>
         <p role="status" className="text-muted-foreground empty:hidden">
-          {listening && (speechState?._tag === "Starting" ? "Waiting for the microphone…" : "Listening…")}
+          {microphone === "starting" && "Waiting for the microphone…"}
+          {microphone === "on" && "Listening…"}
         </p>
         {canListen() && (
           <p className="text-xs text-muted-foreground">
@@ -336,20 +347,9 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
           </p>
         )}
         <div className="flex gap-2">
-          {listening ? (
-            <>
-              <Button disabled={speechState?._tag !== "Listening"} onClick={() => setDone((presses) => presses + 1)}>
-                Done
-              </Button>
-              <Button variant="outline" onClick={cancel}>
-                Cancel
-              </Button>
-            </>
-          ) : (
-            <Button type="submit" disabled={running}>
-              {running ? "Working…" : "Send"}
-            </Button>
-          )}
+          <Button type="submit" disabled={running || listening}>
+            {running ? "Working…" : "Send"}
+          </Button>
           {running && (
             <Button variant="outline" onClick={stopCommand}>
               Stop

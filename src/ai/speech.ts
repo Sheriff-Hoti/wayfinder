@@ -41,7 +41,7 @@ export const listen = (done: Effect.Effect<void>) =>
   Stream.callback<SpeechState>(
     Effect.fnUntraced(function* (queue) {
       let text = ""
-      // After Done, an error or Cancel, so the microphone never comes back on.
+      // Once set, the microphone never comes back on.
       let stopped = false
       const clock = yield* Clock.Clock
       // Set once the microphone is on, so the browser's permission question doesn't use up the time.

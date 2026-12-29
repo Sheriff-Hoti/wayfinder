@@ -1,6 +1,6 @@
 "use client"
 
-import { useAtom, useAtomSet } from "@effect/atom-react"
+import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle, DrawerTrigger } from "@ui-sdk/react/drawer"
 import { Option } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
@@ -10,14 +10,13 @@ import { usePathname } from "next/navigation"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { type AgentState, type LogEntry, maxRequests } from "@/ai/agent"
 import {
+  agentAtom,
   askPerson,
   clearConversation,
+  commandAtom,
+  connectionAtom,
   disconnect,
-  runCommand,
   startConnecting,
-  stopCommand,
-  useAgent,
-  useConnection,
 } from "@/ai/browser"
 import { canListen } from "@/ai/speech"
 import {
@@ -54,8 +53,8 @@ const useIsWide = () =>
 
 export function CommandPanel() {
   const wide = useIsWide()
-  const connection = useConnection()
-  const agent = useAgent()
+  const connection = useAtomValue(connectionAtom)
+  const agent = useAtomValue(agentAtom)
   const connected = connection._tag === "Connected"
   const problem = connection._tag === "Disconnected" ? connection.problem : undefined
 
@@ -105,6 +104,7 @@ function PanelScroller({ children }: { children: React.ReactNode }) {
 function SmallPanel({ running, news, children }: { running: boolean; news?: React.ReactNode; children: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   const setSpeech = useAtomSet(speechAtom)
+  const setCommand = useAtomSet(commandAtom)
 
   function changeOpen(open: boolean) {
     setOpen(open)
@@ -127,7 +127,7 @@ function SmallPanel({ running, news, children }: { running: boolean; news?: Reac
           <ChevronUpIcon aria-hidden="true" />
         </DrawerTrigger>
         {running && (
-          <Button variant="outline" size="lg" onClick={stopCommand}>
+          <Button variant="outline" size="lg" onClick={() => setCommand(Atom.Interrupt)}>
             Stop
           </Button>
         )}
@@ -234,6 +234,7 @@ const speechProblems: Record<string, string> = {
 function Commands({ running, log, freeRequestsLeft }: AgentState) {
   const [speech, setSpeech] = useAtom(speechAtom)
   const setDone = useAtomSet(doneAtom)
+  const setCommand = useAtomSet(commandAtom)
   const listening = speech.waiting
   const speechState = Option.getOrUndefined(AsyncResult.value(speech))
   const microphone =
@@ -259,7 +260,7 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
     const text = String(new FormData(form).get("command")).trim()
     if (!text || running || listening) return
     form.reset()
-    runCommand(text)
+    setCommand(text)
     commandDrawer.close()
   }
 
@@ -366,7 +367,7 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
             {running ? "Working…" : "Send"}
           </Button>
           {running && (
-            <Button variant="outline" onClick={stopCommand}>
+            <Button variant="outline" onClick={() => setCommand(Atom.Interrupt)}>
               Stop
             </Button>
           )}
@@ -393,6 +394,7 @@ function Commands({ running, log, freeRequestsLeft }: AgentState) {
 
 function Question() {
   const setDone = useAtomSet(doneAtom)
+  const setCommand = useAtomSet(commandAtom)
 
   return (
     <AlertDialog
@@ -411,7 +413,7 @@ function Question() {
             </AlertDialogHeader>
             <AlertDialogFooter>
               {/* The dialog covers the panel's own Stop button. */}
-              <Button variant="ghost" onClick={stopCommand}>
+              <Button variant="ghost" onClick={() => setCommand(Atom.Interrupt)}>
                 Stop
               </Button>
               <AlertDialogCancel>Refuse</AlertDialogCancel>

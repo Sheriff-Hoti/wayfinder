@@ -740,6 +740,34 @@ test("on a small screen, collapsing the panel stops listening", async () => {
   assert.notEqual(document.activeElement, box())
 })
 
+test("the connection and a running command outlast the panel", async () => {
+  await open(ContactForm)
+  click("Clear conversation")
+  const answer = globalThis.fetch
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  globalThis.fetch = async (input, init) => {
+    if (String(input instanceof Request ? input.url : input).endsWith("/chat/completions")) await released
+    return answer(input, init)
+  }
+  try {
+    send("take your time")
+    await until("the command runs", () => button("Stop"))
+    root.unmount()
+    // Longer than atoms last after nothing uses them.
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    root = createRoot(document.body.appendChild(document.createElement("div")))
+    root.render(<CommandPanel />)
+    await until("the command still runs", () => button("Stop"))
+    release()
+    await idle()
+    assert.match(document.querySelector('[role="log"]')?.textContent ?? "", /take your time.*Done\./)
+  } finally {
+    release()
+    globalThis.fetch = answer
+  }
+})
+
 // Last, because a visit can connect only once.
 test("disconnecting says the key still works and links to where to delete it", async () => {
   await open(Home)

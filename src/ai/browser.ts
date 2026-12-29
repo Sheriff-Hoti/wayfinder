@@ -2,54 +2,52 @@
 
 import { createAgent } from "@ui-sdk/react/agent"
 import { createConfirm } from "@ui-sdk/react/alert-dialog"
-import { Effect, Fiber, Layer, ManagedRuntime, Stream, SubscriptionRef } from "effect"
+import { Effect, Layer, ManagedRuntime, type SubscriptionRef } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
-import { useEffect, useState } from "react"
+import { AsyncResult, Atom } from "effect/reactivity"
 import { Agent, type AgentState, Page } from "./agent"
 import { Connection, type ConnectionState } from "./connection"
 
 // Asks the person before the agent does something marked data-agent-confirm. The command panel shows the question.
 export const askPerson = createConfirm<string>()
 
-// One runtime for the whole visit: the key lives in it, so a reload forgets the key.
-const runtime = ManagedRuntime.make(
-  Agent.layer.pipe(
-    Layer.provideMerge(Connection.layer),
-    Layer.provide([
-      FetchHttpClient.layer,
-      KeyValueStore.layerStorage(() => sessionStorage),
-      Layer.sync(Page, () =>
-        createAgent({ allow: (step, { signal }) => (step.confirm ? askPerson(step.confirm, { signal }) : true) }),
-      ),
-    ]),
-  ),
+const layer = Agent.layer.pipe(
+  Layer.provideMerge(Connection.layer),
+  Layer.provide([
+    FetchHttpClient.layer,
+    KeyValueStore.layerStorage(() => sessionStorage),
+    Layer.sync(Page, () =>
+      createAgent({ allow: (step, { signal }) => (step.confirm ? askPerson(step.confirm, { signal }) : true) }),
+    ),
+  ]),
 )
 
-function useLatest<A>(changes: Stream.Stream<A, never, Agent | Connection>, initial: A) {
-  const [value, setValue] = useState(initial)
-  useEffect(() => {
-    const fiber = runtime.runFork(Stream.runForEach(changes, (next) => Effect.sync(() => setValue(next))))
-    return () => {
-      Effect.runFork(Fiber.interrupt(fiber))
-    }
-  }, [changes])
-  return value
+// One runtime for the whole visit: the key lives in it, so a reload forgets the key.
+const runtime = ManagedRuntime.make(layer)
+// Shares the runtime's services, which outlive the atoms.
+const atoms = Atom.context({ memoMap: runtime.memoMap })(layer)
+
+const latest = <A>(state: Effect.Effect<SubscriptionRef.SubscriptionRef<A>, never, Agent | Connection>, initial: A) => {
+  const result = atoms.subscriptionRef(state)
+  return Atom.make((get) => AsyncResult.getOrElse(get(result), () => initial)).pipe(
+    // The services need a browser, so prerendering must not build them.
+    Atom.withServerValue(() => initial),
+  )
 }
 
-const connectionChanges = Stream.unwrap(
-  Effect.gen(function* () {
-    return SubscriptionRef.changes((yield* Connection).state)
-  }),
+export const connectionAtom = latest<ConnectionState>(
+  Effect.map(Connection, ({ state }) => state),
+  { _tag: "Disconnected" },
 )
-const agentChanges = Stream.unwrap(
-  Effect.gen(function* () {
-    return SubscriptionRef.changes((yield* Agent).state)
-  }),
+export const agentAtom = latest<AgentState>(
+  Effect.map(Agent, ({ state }) => state),
+  { running: false, log: [] },
 )
 
-export const useConnection = () => useLatest<ConnectionState>(connectionChanges, { _tag: "Disconnected" })
-export const useAgent = () => useLatest<AgentState>(agentChanges, { running: false, log: [] })
+// Write a command to it to run it, or Atom.Interrupt to stop.
+// Kept alive, so a command carries on when the panel that sent it goes away.
+export const commandAtom = atoms.fn((command: string) => Agent.use((agent) => agent.run(command))).pipe(Atom.keepAlive)
 
 export const startConnecting = (returnTo: string) =>
   runtime.runPromise(
@@ -78,17 +76,3 @@ export const clearConversation = () =>
       yield* (yield* Agent).clear
     }),
   )
-
-let running: Fiber.Fiber<void> | undefined
-
-export const runCommand = (command: string) => {
-  running = runtime.runFork(
-    Effect.gen(function* () {
-      yield* (yield* Agent).run(command)
-    }),
-  )
-}
-
-export const stopCommand = () => {
-  if (running) Effect.runFork(Fiber.interrupt(running))
-}
